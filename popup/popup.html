@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Karma Farming Helper</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <!-- Header -->
+  <header class="header">
+    <div class="header-left">
+      <h1 class="header-title">KarmaFarm</h1>
+      <span id="pro-badge" class="pro-badge" style="display:none;">PRO</span>
+    </div>
+    <div class="header-actions">
+      <button id="settings-btn" class="header-btn" title="Open Settings">&#9881;</button>
+      <button id="dark-mode-toggle" class="header-btn" title="Toggle dark mode">
+        <span class="icon-sun">&#9728;</span>
+        <span class="icon-moon" style="display:none;">&#9790;</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Tab Bar -->
+  <nav class="tab-bar">
+    <button class="tab-btn active" data-tab="generate">Generate</button>
+    <button class="tab-btn" data-tab="trending">Discover</button>
+    <button class="tab-btn" data-tab="history">History</button>
+    <button class="tab-btn" data-tab="more">More</button>
+  </nav>
+
+  <!-- ============ Generate Tab ============ -->
+  <section id="tab-generate" class="tab-content active">
+
+    <!-- Read Page Button — big and obvious -->
+    <button id="read-page-btn" class="read-page-btn">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+      <span id="read-page-text">Read Reddit Page</span>
+      <span id="read-page-status" class="read-status-badge"></span>
+    </button>
+
+    <!-- Mode Selector -->
+    <div class="mode-bar">
+      <button class="mode-btn active" data-mode="titles">Titles</button>
+      <button class="mode-btn" data-mode="post">Post</button>
+      <button class="mode-btn" data-mode="comment">Comment</button>
+    </div>
+
+    <!-- Subreddit -->
+    <div class="input-row">
+      <input type="text" id="subreddit" placeholder="Subreddit" class="input-main">
+      <button id="fav-sub-btn" class="icon-action" title="Save to favorites">&#9734;</button>
+    </div>
+    <div id="fav-subs" class="fav-subs" style="display:none;"></div>
+
+    <!-- Topic -->
+    <textarea id="topic" rows="2" placeholder="Topic or context (auto-filled from Reddit page)"></textarea>
+
+    <!-- Comment Picker -->
+    <div id="comment-picker" class="comment-picker" style="display:none;">
+      <div class="section-bar">
+        <span class="section-label">Comments <span id="comment-count" class="badge"></span></span>
+        <button id="comment-clear-btn" class="link-btn" style="display:none;">Clear</button>
+      </div>
+      <div id="comment-list" class="comment-list"></div>
+      <button id="comment-show-more" class="link-btn show-more" style="display:none;"></button>
+    </div>
+
+
+    <!-- Advanced Options (collapsed) -->
+    <button id="advanced-toggle" class="link-btn advanced-toggle">Options</button>
+    <div id="advanced-options" class="advanced-options" style="display:none;">
+      <div class="options-grid">
+        <select id="tone-select" title="Tone">
+          <option value="default">Default tone</option>
+          <option value="funny">Funny</option>
+          <option value="wholesome">Wholesome</option>
+          <option value="controversial">Controversial</option>
+          <option value="informative">Informative</option>
+          <option value="sarcastic">Sarcastic</option>
+        </select>
+        <div class="pro-feature-wrap">
+          <select id="persona-select" title="Persona">
+            <option value="">No persona</option>
+          </select>
+          <span class="pro-lock-badge" id="persona-lock" style="display:none;">PRO</span>
+        </div>
+      </div>
+      <label class="toggle-row">
+        <input type="checkbox" id="bulk-toggle">
+        <span>Bulk mode</span>
+        <span class="pro-lock-badge" id="bulk-lock" style="display:none;">PRO</span>
+        <span class="hint" id="bulk-hint" style="display:none;">comma-separated</span>
+      </label>
+    </div>
+
+    <!-- Quick Reactions (comment mode only) -->
+    <div id="quick-reactions" class="quick-reactions" style="display:none;">
+      <div class="reaction-btns">
+        <button class="reaction-btn" data-reaction="Agree and share a personal experience that supports the point">Agree</button>
+        <button class="reaction-btn" data-reaction="Write a funny one-liner response, witty and short">Funny</button>
+        <button class="reaction-btn" data-reaction="Ask a genuine follow-up question showing curiosity">Question</button>
+        <button class="reaction-btn" data-reaction="Respectfully disagree with reasoning, dont be rude but stand your ground">Disagree</button>
+      </div>
+    </div>
+
+    <!-- Subreddit Rules Warning -->
+    <div id="subreddit-rules-warning" class="rules-warning" style="display:none;">
+      <div id="subreddit-rules-text" class="rules-text"></div>
+    </div>
+
+    <!-- Generate Button -->
+    <button id="generate-btn" class="primary-btn">Generate</button>
+    <div id="gen-counter" class="gen-counter" style="display:none;">
+      <span id="gen-counter-text"></span>
+    </div>
+
+    <!-- Loading -->
+    <div id="loading" class="loading" style="display:none;">
+      <div class="spinner"></div>
+      <span>Cooking up something good...</span>
+    </div>
+
+    <!-- Regen + Refine -->
+    <div id="regen-row" class="regen-row" style="display:none;">
+      <button id="regen-btn" class="pill-btn">Regenerate</button>
+      <input type="text" id="refine-input" placeholder="Refine: make it funnier..." class="refine-input">
+      <button id="refine-btn" class="pill-btn">Refine</button>
+    </div>
+
+    <!-- Results -->
+    <div id="results" class="results" style="display:none;">
+      <div id="results-list"></div>
+      <button id="cross-post-btn" class="link-btn" style="display:none;">Where else to post?</button>
+      <div id="cross-post-results" class="cross-post-results" style="display:none;"></div>
+    </div>
+
+    <!-- Error -->
+    <div id="error" class="error-msg" style="display:none;"></div>
+  </section>
+
+  <!-- ============ Discover Tab (Trending + Best Time) ============ -->
+  <section id="tab-trending" class="tab-content">
+    <div class="input-row">
+      <input type="text" id="trending-subreddit" placeholder="Subreddit" class="input-main">
+    </div>
+    <div class="btn-row">
+      <button id="trending-btn" class="pill-btn accent">Get Trending</button>
+      <button id="besttime-btn" class="pill-btn">Best Time</button>
+    </div>
+    <div id="trending-loading" class="loading" style="display:none;">
+      <div class="spinner"></div>
+      <span>Fetching...</span>
+    </div>
+    <div id="trending-results" class="trending-results" style="display:none;"></div>
+    <div id="trending-error" class="error-msg" style="display:none;"></div>
+    <div id="besttime-results" class="besttime-results" style="display:none;"></div>
+    <div id="besttime-unknown" class="empty-state" style="display:none;">
+      <p>No data for this subreddit.</p>
+    </div>
+  </section>
+
+  <!-- ============ History Tab (History + Templates) ============ -->
+  <section id="tab-history" class="tab-content">
+    <div class="stats-row">
+      <div class="stat"><span class="stat-num" id="stat-total">0</span><span class="stat-lbl">Total</span></div>
+      <div class="stat"><span class="stat-num" id="stat-titles">0</span><span class="stat-lbl">Titles</span></div>
+      <div class="stat"><span class="stat-num" id="stat-posts">0</span><span class="stat-lbl">Posts</span></div>
+      <div class="stat"><span class="stat-num" id="stat-comments">0</span><span class="stat-lbl">Comments</span></div>
+    </div>
+    <div id="stats-subreddits" class="stats-subreddits"></div>
+
+    <div class="section-bar">
+      <span class="section-label">Saved Templates</span>
+      <div class="section-actions">
+        <button id="export-templates-btn" class="link-btn">Export</button>
+        <button id="import-templates-btn" class="link-btn">Import</button>
+        <input type="file" id="import-file-input" accept=".json" style="display:none;">
+      </div>
+    </div>
+    <div id="templates-empty" class="empty-state small"><p>No templates saved yet.</p></div>
+    <div id="templates-list" class="card-list"></div>
+
+    <!-- Improvement #8: Better History -->
+    <div class="section-bar" style="margin-top:14px;">
+      <span class="section-label">Recent</span>
+      <button id="history-clear-btn" class="link-btn" style="color:var(--red);">Clear All</button>
+    </div>
+    <input type="text" id="history-search" placeholder="Search history..." style="margin-bottom:8px;">
+    <div class="history-filters">
+      <button class="filter-pill active" data-filter="all">All</button>
+      <button class="filter-pill" data-filter="titles">Titles</button>
+      <button class="filter-pill" data-filter="post">Posts</button>
+      <button class="filter-pill" data-filter="comment">Comments</button>
+    </div>
+    <div id="history-list" class="card-list"></div>
+    <div id="history-empty" class="empty-state small"><p>No history yet.</p></div>
+
+    <!-- Improvement #10: Performance Tracking -->
+    <div id="performance-section" class="performance-section" style="display:none;">
+      <div class="section-bar" style="margin-top:14px;">
+        <span class="section-label">Performance</span>
+      </div>
+      <div id="performance-charts" class="performance-charts"></div>
+    </div>
+  </section>
+
+  <!-- ============ More Tab (Personas) ============ -->
+  <section id="tab-more" class="tab-content">
+    <div class="section-bar"><span class="section-label">Create Persona</span></div>
+    <div class="persona-form">
+      <input type="text" id="persona-name" placeholder="Name (e.g. TechBro Mike)">
+      <input type="text" id="persona-desc" placeholder="Description">
+      <div class="row-2">
+        <input type="text" id="persona-age" placeholder="Age">
+        <input type="text" id="persona-interests" placeholder="Interests">
+      </div>
+      <input type="text" id="persona-quirks" placeholder="Quirks / Writing style">
+      <button id="persona-save-btn" class="pill-btn accent" style="margin-top:8px;">Save Persona</button>
+    </div>
+    <div class="section-bar" style="margin-top:14px;"><span class="section-label">Saved Personas</span></div>
+    <div id="persona-list" class="card-list"></div>
+    <div id="persona-empty" class="empty-state small"><p>No personas yet.</p></div>
+  </section>
+
+  <!-- Upgrade Modal -->
+  <div id="upgrade-modal" class="upgrade-modal" style="display:none;">
+    <div class="upgrade-modal-content">
+      <div class="upgrade-modal-header">Upgrade to PRO</div>
+      <p class="upgrade-modal-text">This feature requires a Premium license.</p>
+      <ul class="upgrade-features">
+        <li>Unlimited daily generations</li>
+        <li>Bulk mode — generate for multiple subreddits</li>
+        <li>Custom personas</li>
+        <li>AI Improve</li>
+      </ul>
+      <button id="upgrade-modal-settings" class="upgrade-modal-btn">Go to Settings</button>
+      <button id="upgrade-modal-close" class="upgrade-modal-close">Close</button>
+    </div>
+  </div>
+
+  <!-- Onboarding Overlay (Improvement #2) -->
+  <div id="onboarding-overlay" class="onboarding-overlay" style="display:none;">
+    <div class="onboarding-content">
+      <h2 class="onboarding-title">Welcome to KarmaFarm</h2>
+      <div class="onboarding-steps">
+        <div class="onboarding-step">
+          <span class="onboarding-num">1</span>
+          <span>Get a free API key from <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a></span>
+        </div>
+        <div class="onboarding-step">
+          <span class="onboarding-num">2</span>
+          <span>Paste it below:</span>
+        </div>
+        <div class="onboarding-key-row">
+          <input type="password" id="onboarding-key" class="onboarding-input" placeholder="gsk_...">
+          <button type="button" id="onboarding-key-toggle" class="key-toggle-btn" title="Show/hide key">&#128065;</button>
+        </div>
+        <div class="onboarding-step">
+          <span class="onboarding-num">3</span>
+          <span>Start generating Reddit content!</span>
+        </div>
+      </div>
+      <button id="onboarding-save" class="primary-btn" style="margin-top:12px;">Save & Start</button>
+      <button id="onboarding-skip" class="link-btn" style="margin-top:8px;display:block;text-align:center;width:100%;">Skip for now</button>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

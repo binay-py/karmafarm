@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Karma Farming Helper — Settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="container">
+    <h1>Karma Farming Helper — Settings</h1>
+
+    <!-- API Provider -->
+    <div class="form-group">
+      <label for="api-provider">API Provider</label>
+      <select id="api-provider">
+        <option value="groq">Groq (default)</option>
+        <option value="openai">OpenAI</option>
+        <option value="together">Together AI</option>
+        <option value="openrouter">OpenRouter</option>
+        <option value="ollama">Ollama (local)</option>
+        <option value="lmstudio">LM Studio (local)</option>
+        <option value="custom">Custom</option>
+      </select>
+    </div>
+
+    <!-- Custom API URL (shown only for "custom") -->
+    <div class="form-group" id="custom-url-group" style="display:none;">
+      <label for="custom-url">Custom API URL</label>
+      <input type="text" id="custom-url" placeholder="https://your-api.com/v1/chat/completions">
+      <p class="hint">Must be an OpenAI-compatible chat completions endpoint.</p>
+    </div>
+
+    <!-- API Key -->
+    <div class="form-group">
+      <label for="api-key" id="api-key-label">API Key</label>
+      <input type="password" id="api-key" placeholder="Paste your API key here">
+      <p class="hint" id="api-key-hint">
+        Get a free key at
+        <a href="https://console.groq.com/keys" target="_blank" rel="noopener">
+          console.groq.com
+        </a>
+      </p>
+    </div>
+
+    <!-- Model -->
+    <div class="form-group">
+      <label for="model">Model</label>
+      <select id="model">
+        <option value="llama-3.3-70b-versatile">Llama 3.3 70B (best quality)</option>
+        <option value="llama-3.1-8b-instant">Llama 3.1 8B Instant (fastest)</option>
+        <option value="meta-llama/llama-4-scout-17b-16e-instruct">Llama 4 Scout 17B (preview)</option>
+        <option value="meta-llama/llama-4-maverick-17b-128e-instruct">Llama 4 Maverick 17B (preview)</option>
+        <option value="qwen/qwen-3-32b">Qwen 3 32B (preview)</option>
+        <option value="__custom__">Custom model...</option>
+      </select>
+    </div>
+
+    <!-- Custom Model Name (shown when "Custom model..." selected) -->
+    <div class="form-group" id="custom-model-group" style="display:none;">
+      <label for="custom-model">Custom Model Name</label>
+      <input type="text" id="custom-model" placeholder="e.g. gpt-4o, mistral-large, etc.">
+    </div>
+
+    <!-- Dual AI Section -->
+    <hr class="divider">
+    <h2 class="section-title">Dual AI Mode</h2>
+    <p class="hint" style="margin-bottom:16px;">
+      Use two AIs together — Gemini analyzes the Reddit context &amp; plans strategy, then your primary AI generates the content using that strategy. Way better results.
+    </p>
+    <div class="form-group">
+      <label class="toggle-label">
+        <input type="checkbox" id="dual-ai-toggle"> Enable Dual AI
+      </label>
+    </div>
+    <div class="form-group">
+      <label for="gemini-key">Gemini API Key</label>
+      <input type="password" id="gemini-key" placeholder="AIzaSy...">
+      <p class="hint">
+        Get a free key at
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com</a>
+      </p>
+    </div>
+    <div class="form-group">
+      <label for="gemini-model">Gemini Model</label>
+      <select id="gemini-model">
+        <option value="gemini-2.0-flash">Gemini 2.0 Flash (fast)</option>
+        <option value="gemini-2.0-flash-lite">Gemini 2.0 Flash Lite (fastest)</option>
+        <option value="gemini-1.5-pro">Gemini 1.5 Pro (best)</option>
+        <option value="gemini-1.5-flash">Gemini 1.5 Flash</option>
+      </select>
+    </div>
+
+    <button id="save-btn" class="primary-btn">Save Settings</button>
+
+    <div id="status" class="status"></div>
+
+    <!-- Premium Section -->
+    <hr class="divider">
+    <h2 class="section-title">Premium</h2>
+    <div class="premium-status" id="premium-status">
+      <span class="plan-badge free" id="plan-badge">FREE PLAN</span>
+      <span class="plan-detail" id="plan-detail">15 generations/day</span>
+    </div>
+    <div class="form-group">
+      <label for="license-key">License Key</label>
+      <input type="text" id="license-key" placeholder="KF-XXXXXXXXXXXXXXXXX">
+      <p class="hint">Enter your premium license key to unlock all features.</p>
+    </div>
+    <button id="activate-btn" class="primary-btn activate-btn">Activate License</button>
+    <div id="license-status" class="status"></div>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

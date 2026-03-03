@@ -505,6 +505,17 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 .comment-tag.sentiment-sarcastic { background: var(--yellow-bg); color: var(--yellow); }
 .comment-tag.sentiment-curious { background: var(--blue-bg); color: var(--blue); }
 .comment-tag.sentiment-neutral { background: var(--surface2); color: var(--text2); }
+.comment-tag.type-question { background: var(--blue-bg); color: var(--blue); }
+.comment-tag.type-advice { background: var(--green-bg); color: var(--green); }
+.comment-tag.type-story { background: var(--purple-bg); color: var(--purple); }
+.comment-tag.type-technical { background: var(--surface2); color: var(--text); }
+.comment-tag.type-joke { background: var(--yellow-bg); color: var(--yellow); }
+.comment-tag.type-rant { background: var(--red-bg); color: var(--red); }
+.comment-tag.type-agreement { background: var(--green-bg); color: var(--green); }
+.comment-tag.type-disagreement { background: var(--red-bg); color: var(--red); }
+.comment-tag.type-correction { background: var(--yellow-bg); color: var(--yellow); }
+.comment-tag.type-reaction { background: var(--surface2); color: var(--text2); }
+.comment-tag.type-detailed { background: var(--purple-bg); color: var(--purple); }
 
 .comment-preview {
   font-size: 11px;
@@ -896,6 +907,32 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 }
 .act-btn.green:hover { filter: brightness(1.1); color: #fff; }
 .act-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+
+/* ===== Full Post Card ===== */
+.fullpost-card {
+  border-left: 3px solid var(--accent);
+}
+
+.fullpost-section {
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.fullpost-section:last-of-type {
+  border-bottom: none;
+  margin-bottom: 6px;
+  padding-bottom: 0;
+}
+
+.fullpost-label-text {
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
 
 /* ===== Edit Mode ===== */
 .edit-textarea {

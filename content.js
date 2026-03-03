@@ -55,9 +55,60 @@
     subreddit = pathParts[subIdx + 1];
   }
 
-  // ===== Detect old vs new vs sh.reddit =====
+  // ===== Detect page type =====
   const isOldReddit = url.includes("old.reddit.com");
   const isShReddit = url.includes("sh.reddit.com");
+  const isSubmitPage = pathParts.includes("submit") || url.includes("/submit");
+
+  // ===== Submit/Create page — return early with minimal data =====
+  if (isSubmitPage) {
+    // Scrape available flairs (Reddit DOM varies across versions)
+    const availableFlairs = [];
+    const flairSelectors = [
+      // New Reddit flair buttons/chips
+      "faceplate-tracker[noun='flair'] button",
+      "faceplate-tracker[noun='post_flair'] button",
+      "[data-testid='post-flair-button']",
+      // Flair picker dropdown items
+      ".flair-selector li a",
+      "[role='option'][data-flair]",
+      // shreddit flair elements
+      "shreddit-post-flair-picker button[slot='flair']",
+      "shreddit-flair-picker [role='option']",
+      // Old Reddit flair options
+      ".flairselector li a[title]",
+      ".flairoptionpane a.flairselectbtn",
+      // Generic flair list items
+      "[class*='flair'] [role='option']",
+      "[class*='Flair'] button",
+    ];
+    for (const sel of flairSelectors) {
+      try {
+        const els = document.querySelectorAll(sel);
+        els.forEach((el) => {
+          const text = el.getAttribute("title") || el.getAttribute("data-flair") || el.textContent?.trim() || "";
+          if (text && text.length < 100 && !availableFlairs.includes(text)) {
+            availableFlairs.push(text);
+          }
+        });
+      } catch (_) {}
+      if (availableFlairs.length > 0) break;
+    }
+
+    return {
+      subreddit,
+      postTitle: "",
+      postBody: "",
+      focusedComment: null,
+      isCommentPermalink: false,
+      isSubmitPage: true,
+      topicContext: subreddit ? "r/" + subreddit : "",
+      allComments: [],
+      opUsername: "",
+      loggedInUser: "",
+      availableFlairs,
+    };
+  }
 
   // ===== Extract OP (post author) username =====
   let opUsername = "";
@@ -371,6 +422,7 @@
     postBody: postBody.slice(0, 1500),
     focusedComment,
     isCommentPermalink,
+    isSubmitPage: false,
     topicContext: topicContext.trim(),
     allComments,
     opUsername,

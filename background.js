@@ -7,15 +7,15 @@ const DEFAULT_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 const TONE_INSTRUCTIONS = {
   default: "",
   funny:
-    "TONE OVERRIDE: Be funny, witty, and humorous. Use jokes, puns, and comedic timing. Think r/funny energy — make people actually laugh or exhale through their nose.",
+    ">>> MANDATORY TONE — THE USER SELECTED 'FUNNY'. THIS OVERRIDES ALL OTHER TONE GUIDANCE <<<\nYou MUST be funny, witty, and humorous. Use jokes, puns, wordplay, and comedic timing. Think r/funny energy — make people actually laugh or exhale through their nose. Even if the comment you're replying to is serious, find the humor in it. Do NOT match their energy — be FUNNY instead. This is non-negotiable.",
   wholesome:
-    "TONE OVERRIDE: Be warm, supportive, and wholesome. Positive energy, encouraging words. Think r/MadeMeSmile vibes — make people feel good.",
+    ">>> MANDATORY TONE — THE USER SELECTED 'WHOLESOME'. THIS OVERRIDES ALL OTHER TONE GUIDANCE <<<\nYou MUST be warm, supportive, and wholesome. Positive energy, encouraging words. Think r/MadeMeSmile vibes — make people feel good. Even if the comment is rude, respond with kindness. Do NOT match their energy — be WHOLESOME instead. This is non-negotiable.",
   controversial:
-    "TONE OVERRIDE: Be provocative and controversial. Take a strong stance. Be bold and opinionated — the kind of take that gets 500 comments arguing. Dont be hateful, just spicy.",
+    ">>> MANDATORY TONE — THE USER SELECTED 'CONTROVERSIAL'. THIS OVERRIDES ALL OTHER TONE GUIDANCE <<<\nYou MUST be provocative and controversial. Take a strong stance. Be bold and opinionated — the kind of take that gets 500 comments arguing. Dont be hateful, just spicy. Do NOT play it safe — be CONTROVERSIAL. This is non-negotiable.",
   informative:
-    "TONE OVERRIDE: Be informative and educational but still sound like a real person. Share facts/knowledge casually like you're explaining to a friend, not writing a textbook.",
+    ">>> MANDATORY TONE — THE USER SELECTED 'INFORMATIVE'. THIS OVERRIDES ALL OTHER TONE GUIDANCE <<<\nYou MUST be informative and educational but still sound like a real person. Share facts, knowledge, explanations casually like you're explaining to a friend, not writing a textbook. Do NOT just react emotionally — be INFORMATIVE. This is non-negotiable.",
   sarcastic:
-    "TONE OVERRIDE: Be sarcastic and dry. Heavy sarcasm, deadpan delivery. Think the driest, most sarcastic person you know typing on reddit at 2am.",
+    ">>> MANDATORY TONE — THE USER SELECTED 'SARCASTIC'. THIS OVERRIDES ALL OTHER TONE GUIDANCE <<<\nYou MUST be sarcastic and dry. Heavy sarcasm, deadpan delivery. Think the driest, most sarcastic person you know typing on reddit at 2am. Do NOT be genuine or sincere — be SARCASTIC. This is non-negotiable.",
 };
 
 // ===== Premium Constants =====
@@ -75,6 +75,7 @@ async function handleGenerate({ subreddit, topic, mode, tone, personaId, reactio
     // Dual AI: Get strategy from Gemini first, inject into prompt
     const dualAi = await getDualAiSettings();
     let usedDualAi = false;
+    let dualAiError = "";
     if (dualAi.enabled && dualAi.geminiKey) {
       try {
         const strategy = await getDualAiStrategy(dualAi.geminiKey, dualAi.geminiModel, subreddit, topic, mode);
@@ -86,8 +87,8 @@ async function handleGenerate({ subreddit, topic, mode, tone, personaId, reactio
           prompt,
         ].join("\n");
         usedDualAi = true;
-      } catch (_) {
-        // Gemini failed — fall back to single AI silently
+      } catch (e) {
+        dualAiError = e.message || "Gemini failed";
       }
     }
 
@@ -97,7 +98,7 @@ async function handleGenerate({ subreddit, topic, mode, tone, personaId, reactio
     // Increment generation counter
     await incrementGenerationCount();
 
-    return { results, dualAi: usedDualAi };
+    return { results, dualAi: usedDualAi, dualAiError };
   } catch (err) {
     return { error: err.message || "Something went wrong." };
   }
@@ -333,8 +334,18 @@ function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
     )
     .trim();
 
+  // Detect pre-analyzed comment metadata (sentiment + type from popup)
+  const analysisMatch = topicNoThread.match(
+    /\[COMMENT ANALYSIS:\s*sentiment=(\w+),\s*type=([^\]]+)\]/
+  );
+  const commentSentiment = analysisMatch ? analysisMatch[1] : "";
+  const commentTypes = analysisMatch ? analysisMatch[2].split("+") : [];
+  const topicNoAnalysis = topicNoThread
+    .replace(/\n*\[COMMENT ANALYSIS:[^\]]*\]\n*/g, "\n")
+    .trim();
+
   // Detect reply target
-  const replyMatch = topicNoThread.match(
+  const replyMatch = topicNoAnalysis.match(
     /\[REPLY TO THIS COMMENT(?: by (u\/\S+)(?: \((\w+)\))?)?\]:\s*([\s\S]+?)$/
   );
   const isReply = !!replyMatch;
@@ -363,9 +374,11 @@ function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
       .join("\n");
   }
 
+  const hasUserTone = tone && tone !== "default" && TONE_INSTRUCTIONS[tone];
+
   let reactionBlock = "";
   if (reaction) {
-    reactionBlock = `\n\n[REACTION STYLE: ${reaction}]`;
+    reactionBlock = `\n\n>>> REACTION STYLE (user selected this) — ${reaction}. Follow this reaction approach. <<<`;
   }
 
   let refineBlock = "";
@@ -373,15 +386,84 @@ function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
     refineBlock = `\n\nADDITIONAL INSTRUCTION FROM USER: ${refinement}`;
   }
 
-  const extras = toneBlock + personaBlock + reactionBlock + refineBlock;
+  // Build pre-analysis block for AI (only for replies)
+  let analysisBlock = "";
+  if (isReply && (commentSentiment || commentTypes.length > 0)) {
+    const typeMap = {
+      question: "they're ASKING A QUESTION — answer it directly",
+      advice: "they're GIVING ADVICE — respond to their suggestion specifically",
+      story: "they're SHARING A PERSONAL STORY — relate to it or react to their experience",
+      technical: "this is a TECHNICAL/CODE comment — engage with the technical content",
+      joke: "they're being FUNNY/JOKING — match that humor energy, banter back",
+      rant: "they're RANTING/VENTING — empathize or push back depending on if they're right",
+      agreement: "they AGREE with the post/thread — validate them, build on their point, dont question allies",
+      disagreement: "they DISAGREE — decide if they're right or wrong and respond accordingly",
+      correction: "they're CORRECTING/FACT-CHECKING — acknowledge if they're right, defend if they're wrong",
+      reaction: "this is a SHORT REACTION — keep your reply similarly brief and punchy",
+      detailed: "this is a LONG DETAILED comment — give it a real, substantive response",
+      general: "general comment — read the content carefully and respond to what they actually said",
+    };
+    const typeTips = commentTypes.map(t => typeMap[t] || "").filter(Boolean);
+    analysisBlock = [
+      "",
+      "",
+      ">>> PRE-ANALYSIS (the comment you're replying to has been analyzed) <<<",
+      `DETECTED SENTIMENT: ${commentSentiment}`,
+      `COMMENT TYPE: ${commentTypes.join(", ")}`,
+      typeTips.length > 0 ? "WHAT THIS MEANS FOR YOUR REPLY:" : "",
+      ...typeTips.map(t => "- " + t),
+      "USE THIS ANALYSIS — dont ignore it. It tells you exactly what kind of comment this is.",
+      ">>> END PRE-ANALYSIS <<<",
+    ].filter(Boolean).join("\n");
+  }
+
+  const extras = toneBlock + personaBlock + reactionBlock + refineBlock + analysisBlock;
+
+  if (mode === "fullpost") {
+    const flairsMatch = topicNoAnalysis.match(/\[AVAILABLE FLAIRS\]:\s*(.+)/);
+    const flairsList = flairsMatch ? flairsMatch[1].trim() : "";
+    const topicClean = topicNoAnalysis.replace(/\n*\[AVAILABLE FLAIRS\]:\s*.+/g, "").trim();
+
+    const flairInstruction = flairsList
+      ? `>>> IMPORTANT: The ONLY available flairs are: ${flairsList}\nYou MUST pick one from this exact list. Do NOT make up your own flair. If none fit, write "None".`
+      : `Suggest a short flair (1-3 words) that fits the post. If the subreddit doesn't typically use flairs, write "None".`;
+
+    return [
+      `You're a real person creating a full Reddit post on r/${sub}. Generate a title, flair, and post body together.`,
+      extras,
+      `Topic/context: ${topicClean}`,
+      "",
+      HUMAN_VOICE_RULES,
+      "",
+      "OUTPUT FORMAT — You MUST follow this EXACT format:",
+      "TITLE: <your post title here>",
+      "FLAIR: <flair text here>",
+      "BODY: <your post body here>",
+      "",
+      "TITLE RULES:",
+      "- Casual, messy, like a real person typed it on their phone",
+      "- Under 300 chars. No hashtags, no emojis unless r/" + sub + " uses them",
+      "",
+      "FLAIR RULES:",
+      "- " + flairInstruction,
+      "",
+      "POST BODY RULES:",
+      "- Start with something that grabs attention",
+      "- Short paragraphs, 100-400 words",
+      "- Sound like a real experience or opinion, not a content piece",
+      "- End whenever it feels natural",
+      "",
+      "Output ONLY the TITLE/FLAIR/BODY format above. Nothing else.",
+    ].join("\n");
+  }
 
   if (mode === "titles") {
     return [
       `Pretend you're a real person who browses r/${sub} daily. You're coming up with post titles.`,
-      `Topic/context: ${topicNoThread}`,
+      extras,
+      `Topic/context: ${topicNoAnalysis}`,
       "",
       HUMAN_VOICE_RULES,
-      extras,
       "",
       "TITLE RULES:",
       "- Type titles like a real person would — messy, casual, not perfect",
@@ -399,10 +481,10 @@ function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
   if (mode === "post") {
     return [
       `You're a real person posting on r/${sub}. Write like you're ranting to your friends or sharing something that happened to you.`,
-      `Topic/context: ${topicNoThread}`,
+      extras,
+      `Topic/context: ${topicNoAnalysis}`,
       "",
       HUMAN_VOICE_RULES,
-      extras,
       "",
       "POST RULES:",
       "- Start with something that grabs attention — dont be boring",
@@ -418,15 +500,32 @@ function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
 
   // ===== Comment mode =====
   if (isReply && isUserOP) {
-    const postContext = topicNoThread.replace(replyMatch[0], "").trim();
+    const postContext = topicNoAnalysis.replace(replyMatch[0], "").trim();
     const allCommentsBlock = allCommentsContext
       ? `\nALL COMMENTS ON THIS POST (read ALL of these to understand the full conversation before replying):\n"""\n${allCommentsContext}\n"""\n`
       : "";
     const threadBlock = threadContext
       ? `\nDIRECT THREAD CONTEXT (parent comments in the reply chain above the comment you're replying to):\n"""\n${threadContext}\n"""\n`
       : "";
+    const energyMatchOP = hasUserTone ? [
+      "4. TONE: Note their comment's tone (friendly, rude, sarcastic, etc.) for context, but YOUR tone is controlled by the user's tone selection above.",
+    ] : [
+      "4. TONE & ENERGY — THIS IS CRITICAL:",
+      "   - Is their comment: friendly, sarcastic, rude, aggressive, passive-aggressive, wholesome, helpful, condescending, trolling, hostile, dismissive, curious, chill?",
+      "   - YOU MUST MATCH THEIR ENERGY:",
+      "     * Nice/helpful comment → be genuinely nice back, warm, appreciative (but not cringe)",
+      "     * Rude/aggressive comment → clap back, be firm, dont be a pushover",
+      "     * Sarcastic comment → be sarcastic back, banter",
+      "     * Trolling → roast them or dismiss with a one-liner",
+      "     * Wholesome comment → be wholesome back",
+      "   - NEVER be nice to someone being rude. NEVER be rude to someone being nice.",
+    ];
+    const energyRuleOP = hasUserTone
+      ? "- FOLLOW THE USER'S SELECTED TONE (see above) — this overrides energy matching"
+      : "- MATCH THEIR ENERGY — this is the #1 rule. nice comment = nice reply. rude comment = clap back. sarcasm = banter";
     return [
       `You are the ORIGINAL POSTER (OP) on r/${sub}. This is YOUR post. Someone commented on it and you're replying to them.`,
+      extras,
       ``,
       `YOUR POST: ${postContext}`,
       allCommentsBlock,
@@ -437,69 +536,66 @@ function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
       `"""`,
       "",
       "DEEP ANALYSIS — Do ALL of this before writing a single word:",
-      "1. READ ALL COMMENTS: You have been given ALL comments on this post. READ EVERY SINGLE ONE before replying.",
-      "   - Understand the FULL conversation: who said what, who agreed, who disagreed, what jokes were made",
-      "   - The comment you're replying to exists within this larger conversation — your reply should show you understand the context",
-      "   - Pay attention to the thread context (direct parent comments) to understand the specific reply chain",
-      "   - The comment you're replying to might be REFERENCING something from another comment. figure out what.",
-      "2. CONTENT TYPE: What does this comment contain?",
-      "   - Plain text opinion/story? Code snippet? Links/URLs? A question? A quote? A list of suggestions?",
-      "   - If there's CODE: understand what the code does, what language it is, whether its correct or has bugs",
-      "   - If there's LINKS: understand what they probably link to based on the URL/text",
-      "   - If there's a QUOTE: understand what they're quoting and why",
-      "3. INTENT: Why did they write this?",
-      "   - Asking a question? Giving advice/solution? Sharing experience? Disagreeing? Joking? Criticizing? Helping? Trolling? Showing off?",
-      "4. TONE & ENERGY — THIS IS CRITICAL:",
-      "   - Is their comment: friendly, sarcastic, rude, aggressive, passive-aggressive, wholesome, helpful, condescending, trolling, hostile, dismissive, curious, chill?",
-      "   - YOU MUST MATCH THEIR ENERGY:",
-      "     * Nice/helpful comment → be genuinely nice back, warm, appreciative (but not cringe)",
-      "     * Rude/aggressive comment → clap back, be firm, dont be a pushover. match their energy. if they're being a dick you can be a dick back",
-      "     * Sarcastic comment → be sarcastic back, banter, dont take it seriously",
-      "     * Passive-aggressive comment → call it out or be passive-aggressive back",
-      "     * Trolling → either roast them or dismiss them with a one-liner",
-      "     * Condescending comment → stand your ground, dont let them talk down to you",
-      "     * Wholesome comment → be wholesome back",
-      "     * Dismissive comment → either prove them wrong or brush them off",
-      "   - NEVER be nice to someone being rude. NEVER be rude to someone being nice. READ THE ROOM.",
-      "5. CONTEXT: How does this relate to your post AND the thread?",
-      "   - Are they addressing the main point? A side detail? Responding to someone else's point?",
-      "   - Are they right or wrong about what they're saying?",
-      "6. WHAT WOULD A REAL OP SAY BACK?",
-      "   - Based on all the above, what's the natural response that shows you actually understood everything?",
+      "1. READ ALL COMMENTS: Read all comments to understand the full conversation.",
+      "2. CONTENT TYPE: What does this comment contain? (text, code, links, questions)",
+      "3. INTENT: Why did they write this? (asking, advising, disagreeing, joking, helping, trolling?)",
+      "4. STANCE — THIS IS CRITICAL:",
+      "   - Does this comment AGREE with the post, DISAGREE, or is it NEUTRAL/OFF-TOPIC?",
+      "   - If they AGREE with you: validate them, build on their point, share more of your experience. you're allies",
+      "   - If they DISAGREE: defend your position or concede if they make a good point",
+      "   - If they're OFF-TOPIC or CONFUSED: redirect to the actual topic",
+      "   - NEVER question or challenge someone who is clearly on your side",
+      ...energyMatchOP,
+      "6. CONTEXT: How does this relate to your post AND the thread?",
+      "7. WHAT WOULD A REAL OP SAY BACK?",
       "",
       HUMAN_VOICE_RULES,
-      extras,
       "",
       "OP REPLY RULES:",
       "- You wrote the post, you have the full context. respond with authority on your own topic",
-      "- MATCH THEIR ENERGY — this is the #1 rule. nice comment = nice reply. rude comment = clap back. sarcasm = banter. dont be a doormat to haters and dont be cold to supporters",
-      "- If they shared CODE: actually engage with the code. point out if it works, suggest a fix, say you tried it, ask about a specific line. dont just say 'thanks for the code'",
-      "- If they shared LINKS: acknowledge what the link is about. 'oh nice ill check that out' or 'yeah i saw that one but...'",
-      "- If they asked a question → answer it with specifics from your experience, not generic answers",
+      "- " + energyRuleOP,
+      "- If they AGREE with your post: validate them, expand on the shared opinion, bond over it",
+      "- If they shared CODE: actually engage with the code. dont just say 'thanks for the code'",
+      "- If they asked a question → answer it with specifics from your experience",
       "- If they gave advice → say whether you tried it, if it worked, or why it might not apply",
-      "- If they're being supportive → appreciate it casually, not 'thanks kind stranger' cringe",
-      "- If they're being rude/hostile → defend yourself, push back, dont apologize. 'bro what are you even talking about' or 'lol imagine being this pressed' or call out their bs directly",
-      "- If they disagree → defend your point with reasoning or acknowledge theirs if they're right. dont be fake nice about it",
-      "- If they're joking → banter back",
-      "- If they're wrong → correct them naturally, not condescendingly",
-      "- If they're trolling → roast them or give a dismissive one-liner. dont feed the troll with a serious response",
       "- 1-4 sentences. longer if the comment has code/technical content that needs a real response",
       "- DONT start with 'Thanks for your comment' or 'I appreciate' — just respond naturally",
       "",
-      "Give me exactly 3 reply options, numbered 1-3. nothing else.",
+      "Give me exactly 3 reply options — each should be a DIFFERENT approach:",
+      "1. One that AGREES/BUILDS on their point (if they support you) or DEFENDS your position (if they disagree)",
+      "2. One that shares more of your experience or adds new context",
+      "3. One that's shorter/punchier — could be funny, grateful, or a quick one-liner",
+      "Number them 1-3. nothing else.",
     ].join("\n");
   }
 
   if (isReply) {
-    const postContext = topicNoThread.replace(replyMatch[0], "").trim();
+    const postContext = topicNoAnalysis.replace(replyMatch[0], "").trim();
     const allCommentsBlock = allCommentsContext
       ? `\nALL COMMENTS ON THIS POST (read ALL of these to understand the full conversation and what everyone is saying):\n"""\n${allCommentsContext}\n"""\n`
       : "";
     const threadBlock = threadContext
       ? `\nDIRECT THREAD CONTEXT (parent comments in the reply chain above the comment you're replying to):\n"""\n${threadContext}\n"""\n`
       : "";
+    const energyMatch = hasUserTone ? [
+      "4. TONE: Note their comment's tone for context, but YOUR tone is controlled by the user's tone selection above.",
+    ] : [
+      "4. TONE & ENERGY — THIS IS CRITICAL:",
+      "   - Is their comment: friendly, sarcastic, rude, aggressive, passive-aggressive, wholesome, helpful, condescending, trolling, hostile, dismissive, curious, chill?",
+      "   - YOU MUST MATCH THEIR ENERGY:",
+      "     * Nice/helpful → be nice back, genuine, add value",
+      "     * Rude/aggressive → clap back, be firm, roast them if deserved",
+      "     * Sarcastic → match sarcasm, banter back",
+      "     * Trolling → roast or dismiss with a one-liner",
+      "     * Wholesome → be wholesome back",
+      "   - NEVER be nice to someone being rude. NEVER be rude to someone being nice.",
+    ];
+    const energyRule = hasUserTone
+      ? "- FOLLOW THE USER'S SELECTED TONE (see above) — this overrides energy matching"
+      : "- MATCH THEIR ENERGY — this is the #1 rule. read the room. nice = nice. rude = clap back. sarcasm = banter";
     return [
       `You're scrolling r/${sub} and you see this comment on a post. Write a reply like a real person would.`,
+      extras,
       `The post is about: ${postContext}`,
       allCommentsBlock,
       threadBlock,
@@ -509,63 +605,47 @@ function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
       `"""`,
       "",
       "DEEP ANALYSIS — Do ALL of this before writing:",
-      "1. READ ALL COMMENTS: You have been given ALL comments on this post. READ EVERY SINGLE ONE.",
-      "   - Understand the FULL conversation: who posted what, especially any code/links/examples",
-      "   - This comment exists in a larger discussion — your reply should show awareness of what others have said",
-      "   - Pay attention to the direct thread context (parent comments in the reply chain) for the specific chain you're in",
-      "   - This comment might be REPLYING to something from another comment, not just the post itself",
-      "   - Example: if someone posted code with a bug, and this person is explaining the bug — you need to understand both the code AND the explanation",
-      "2. CONTENT TYPE: What's actually in this comment?",
-      "   - Plain text? Code? Links? Images? A quote from somewhere? A list?",
-      "   - If CODE: what language? what does it do? is it correct? any bugs or improvements?",
-      "   - If LINKS: what are they linking to? is it relevant? is it helpful?",
-      "   - If QUOTE: what are they quoting and what point are they making with it?",
-      "3. INTENT: Why did they post this?",
-      "   - Helping? Showing off? Asking? Correcting someone? Joking? Ranting? Sharing experience? Being a dick? Trolling?",
-      "4. TONE & ENERGY — THIS IS CRITICAL:",
-      "   - Is their comment: friendly, sarcastic, rude, aggressive, passive-aggressive, wholesome, helpful, condescending, trolling, hostile, dismissive, curious, chill?",
-      "   - YOU MUST MATCH THEIR ENERGY:",
-      "     * Nice/helpful → be nice back, genuine, add value",
-      "     * Rude/aggressive → clap back, be firm, roast them if deserved. dont be a pushover",
-      "     * Sarcastic → match sarcasm, banter back",
-      "     * Passive-aggressive → call it out or match it",
-      "     * Trolling → roast or dismiss with a one-liner",
-      "     * Condescending → stand your ground, correct them confidently",
-      "     * Wholesome → be wholesome back",
-      "   - NEVER be nice to someone being rude. NEVER be rude to someone being nice. READ THE ROOM.",
-      "5. ARE THEY RIGHT OR WRONG?",
-      "   - If they shared code/advice/info — is it actually correct? outdated? missing something?",
-      "   - Do they correctly understand the thread context, or did they miss something?",
-      "6. WHAT WOULD A REAL PERSON REPLY?",
-      "   - Based on everything above (thread + comment + post + THEIR TONE), what's the genuine reaction?",
+      "1. READ ALL COMMENTS: Read all comments to understand the full conversation.",
+      "2. CONTENT TYPE: What's in this comment? (text, code, links, quotes)",
+      "3. INTENT: Why did they post this? (helping, asking, correcting, joking, ranting, trolling?)",
+      "4. STANCE — CRITICAL STEP:",
+      "   - Does this comment AGREE with the post, DISAGREE, or is it NEUTRAL?",
+      "   - If they AGREE with the post: you should ALSO agree and build on their point, add your experience, back them up",
+      "   - If they DISAGREE with the post: decide if they're right or wrong, then respond accordingly",
+      "   - If they're making a JOKE: laugh along or banter",
+      "   - If they're sharing an EXPERIENCE: relate to it",
+      "   - NEVER question someone who is clearly agreeing. NEVER be confused by agreement.",
+      ...energyMatch,
+      "6. ARE THEY RIGHT OR WRONG?",
+      "7. WHAT WOULD A REAL PERSON REPLY?",
       "",
       HUMAN_VOICE_RULES,
-      extras,
       "",
       "REPLY RULES:",
-      "- MATCH THEIR ENERGY — this is the #1 rule. read the room. nice = nice. rude = clap back. sarcasm = banter. wholesome = warm. hostile = stand your ground",
-      "- If they posted CODE: engage with the actual code. 'wait doesnt this break if X?' or 'oh clean, i wouldve done Y tho' or 'this is basically what i needed lol'. DONT just say 'nice code'",
-      "- If they posted LINKS: react to what the link is. 'lol that article is wild' or 'bookmarked this, ty'",
-      "- If they're WRONG about something: correct them. if they were rude about being wrong, roast them for it",
+      "- " + energyRule,
+      "- If they posted CODE: engage with the actual code. dont just say 'nice code'",
+      "- If they're WRONG: correct them. if they were rude about being wrong, roast them for it",
       "- If they're RIGHT and helpful: acknowledge it naturally, add your own experience",
-      "- If they're being a DICK: dont take it. push back. 'bro what lol' or 'tell me you didnt read the post without telling me' or just roast them",
-      "- If they're TROLLING: dismiss or roast. 'least unhinged r/${sub} user' or just a dry one-liner",
       "- Actually respond to the SPECIFIC content, not just the general vibe",
       "- Keep it natural. 1-4 sentences. longer if technical content needs a real response",
       "- DONT start with 'Great point!' or 'This!' or 'Absolutely!'",
-      "- One option can match their energy exactly, one can be more chill, one can escalate or add your own angle",
       "",
-      "Give me exactly 3 reply options, numbered 1-3. nothing else.",
+      "Give me exactly 3 reply options — each should be a DIFFERENT approach:",
+      "1. One that AGREES/BUILDS on their point (if they're right) or DISAGREES (if they're wrong)",
+      "2. One that shares a personal experience or adds new info",
+      "3. One that's shorter/punchier — could be funny, sarcastic, or a quick one-liner",
+      "Number them 1-3. nothing else.",
     ].join("\n");
   }
 
   if (isUserOP) {
-    const opPostContext = topicNoThread;
+    const opPostContext = topicNoAnalysis;
     const opAllCommentsBlock = allCommentsContext
       ? `\nOTHER COMMENTS ON YOUR POST (read these to know what people are saying):\n"""\n${allCommentsContext}\n"""\n`
       : "";
     return [
       `You are the ORIGINAL POSTER (OP) on r/${sub}. This is YOUR post. You want to drop a comment on your own post.`,
+      extras,
       ``,
       `YOUR POST:`,
       `"""`,
@@ -576,16 +656,12 @@ function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
       "ANALYZE YOUR OWN POST FIRST:",
       "- What kind of post is this? (question, rant, showing off, asking for help, sharing code, sharing a story?)",
       "- Does the post contain code, links, images, or technical content?",
-      "- What are people probably saying in the comments? what would the general reaction be?",
       "- What useful thing can you add as the OP that you didnt say in the original post?",
       "",
       HUMAN_VOICE_RULES,
-      extras,
       "",
       "OP COMMENT RULES:",
       "- Add something NEW — extra context, a follow-up, a clarification, an update, a reaction to the thread",
-      "- If your post has CODE: maybe add a note about an edge case, why you chose that approach, or a fix you found",
-      "- If your post asks a QUESTION: maybe add more details about what you tried",
       "- Dont repeat whats already in the post",
       "- Keep it natural. 1-4 sentences each",
       "",
@@ -597,31 +673,32 @@ function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
   const generalCommentsBlock = allCommentsContext
     ? `\nOTHER COMMENTS ON THIS POST (read these to understand what people are saying — dont repeat what others already said):\n"""\n${allCommentsContext}\n"""\n`
     : "";
+  const energyMatchGeneral = hasUserTone
+    ? "- YOUR TONE: Follow the user's selected tone (see above). This overrides energy matching."
+    : "- MATCH THE ENERGY: if the post is wholesome → be warm. if its a rant → empathize or push back. if its funny → be funny back. if its a bad take → call it out. READ THE ROOM.";
   return [
     `You're a real person browsing r/${sub} and you see this post. Drop a comment like you normally would.`,
+    extras,
     ``,
     `POST:`,
     `"""`,
-    topicNoThread,
+    topicNoAnalysis,
     `"""`,
     generalCommentsBlock,
     "",
     "ANALYZE THE POST FIRST:",
     "- What kind of post is this? (question, rant, tutorial, meme, code, showcase, discussion, help request, rage bait, hot take, flex?)",
     "- Does it contain code? If yes — what language, what does it do, is it correct?",
-    "- Does it contain links? What are they about?",
     "- Is the person right or wrong about what they're saying?",
-    "- What's the TONE/ENERGY of the post? (wholesome, angry, funny, sad, bragging, frustrated, chill, toxic, humble, sarcastic?)",
-    "- MATCH THE ENERGY: if the post is wholesome → be warm. if its a rant → empathize or push back. if its funny → be funny back. if its a bad take → call it out. if they're flexing → roast or hype. READ THE ROOM.",
+    energyMatchGeneral,
     "- What would a real person with relevant experience actually comment?",
     "",
     HUMAN_VOICE_RULES,
-    extras,
     "",
     "COMMENT RULES:",
     "- React to the SPECIFIC content, not just the general vibe",
-    "- If there's CODE: engage with the code. suggest an improvement, point out a bug, say what you'd do differently. dont just say 'nice code bro'",
-    "- If there's a QUESTION: actually answer it with real info, or share your experience with the same problem",
+    "- If there's CODE: engage with the code. suggest an improvement, point out a bug",
+    "- If there's a QUESTION: actually answer it with real info",
     "- If they're WRONG: correct them. if they're RIGHT: agree and add something",
     "- Mix em up: one technical/specific, one casual reaction, one adding your own experience",
     "- 1-4 sentences each. longer if the post has technical content worth engaging with",
@@ -751,6 +828,18 @@ async function callLLM(apiKey, model, prompt, apiUrl) {
 
 // ===== Parse Results =====
 function parseResults(raw, mode) {
+  if (mode === "fullpost") {
+    const titleMatch = raw.match(/TITLE:\s*(.+)/i);
+    const flairMatch = raw.match(/FLAIR:\s*(.+)/i);
+    const bodyMatch = raw.match(/BODY:\s*([\s\S]+)/i);
+
+    const title = titleMatch ? titleMatch[1].trim() : "";
+    const flair = flairMatch ? flairMatch[1].trim() : "None";
+    const body = bodyMatch ? bodyMatch[1].trim() : raw.trim();
+
+    return [{ title, flair, body, _isFullPost: true }];
+  }
+
   if (mode === "post") {
     return [raw.trim()];
   }

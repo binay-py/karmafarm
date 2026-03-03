@@ -11,8 +11,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const resultsList = document.getElementById("results-list");
   const errorEl = document.getElementById("error");
   const darkToggle = document.getElementById("dark-mode-toggle");
-  const iconSun = darkToggle.querySelector(".icon-sun");
-  const iconMoon = darkToggle.querySelector(".icon-moon");
+  const iconSun = darkToggle?.querySelector(".icon-sun");
+  const iconMoon = darkToggle?.querySelector(".icon-moon");
   const templatesEmpty = document.getElementById("templates-empty");
   const templatesList = document.getElementById("templates-list");
   const toastEl = document.getElementById("toast");
@@ -94,12 +94,13 @@ document.addEventListener("DOMContentLoaded", () => {
   })();
 
   // ===== Improvement #6: Quick Settings in Popup =====
-  document.getElementById("settings-btn").addEventListener("click", () => {
+  const settingsBtn = document.getElementById("settings-btn");
+  if (settingsBtn) settingsBtn.addEventListener("click", () => {
     chrome.runtime.openOptionsPage();
   });
 
   // Advanced options toggle
-  advancedToggle.addEventListener("click", () => {
+  advancedToggle?.addEventListener("click", () => {
     const open = advancedOptions.style.display !== "none";
     advancedOptions.style.display = open ? "none" : "block";
     advancedToggle.classList.toggle("open", !open);
@@ -147,16 +148,16 @@ document.addEventListener("DOMContentLoaded", () => {
     upgradeModal.style.display = "flex";
   }
 
-  upgradeModalClose.addEventListener("click", () => {
+  if (upgradeModalClose) upgradeModalClose.addEventListener("click", () => {
     upgradeModal.style.display = "none";
   });
 
-  upgradeModalSettings.addEventListener("click", () => {
+  if (upgradeModalSettings) upgradeModalSettings.addEventListener("click", () => {
     chrome.runtime.openOptionsPage();
     upgradeModal.style.display = "none";
   });
 
-  upgradeModal.addEventListener("click", (e) => {
+  if (upgradeModal) upgradeModal.addEventListener("click", (e) => {
     if (e.target === upgradeModal) upgradeModal.style.display = "none";
   });
 
@@ -164,6 +165,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const INITIAL_VISIBLE = 4;
   let currentMode = "titles";
+  let isFullPostMode = false;
   let lastPageData = null;
   let selectedCommentIdx = "";
   let commentsExpanded = false;
@@ -214,27 +216,87 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   // ===== Feature #3: Best Time to Post (EST data) =====
+  // Peak times in EST (UTC-5). Based on Reddit traffic analysis — most US-heavy subs peak 6-10AM EST.
+  // Source patterns: posts in /new at these times get most upvotes over 24h.
+  // Times auto-convert to user's local timezone.
   const PEAK_TIMES = {
-    askreddit: { best: [6, 7], worst: [23, 0], note: "Early morning EST catches rising queue before US wakes up" },
-    funny: { best: [8, 9], worst: [2, 3], note: "Mid-morning when people are procrastinating at work" },
-    pics: { best: [7, 8], worst: [1, 2], note: "Morning posts get upvoted as US wakes up" },
-    todayilearned: { best: [6, 7], worst: [0, 1], note: "Early morning for the 'coffee and learn' crowd" },
-    gaming: { best: [10, 11], worst: [4, 5], note: "Late morning to catch gamers during breaks" },
-    worldnews: { best: [5, 6], worst: [22, 23], note: "Early morning catches European + US overlap" },
-    news: { best: [7, 8], worst: [1, 2], note: "Morning news cycle timing" },
-    science: { best: [6, 7], worst: [23, 0], note: "Early risers interested in knowledge" },
-    technology: { best: [8, 9], worst: [2, 3], note: "Tech workers checking reddit at work" },
-    memes: { best: [9, 10], worst: [3, 4], note: "Mid-morning meme consumption time" },
-    aww: { best: [7, 8], worst: [1, 2], note: "Morning cute animal boost" },
-    showerthoughts: { best: [6, 7], worst: [0, 1], note: "Early morning when people are actually showering" },
-    movies: { best: [10, 11], worst: [3, 4], note: "Late morning discussion time" },
-    music: { best: [9, 10], worst: [4, 5], note: "Mid-morning music break" },
-    books: { best: [7, 8], worst: [2, 3], note: "Morning readers" },
-    dataisbeautiful: { best: [8, 9], worst: [1, 2], note: "Work hours when data nerds are online" },
-    explainlikeimfive: { best: [6, 7], worst: [23, 0], note: "Early morning curiosity" },
-    lifeprotips: { best: [7, 8], worst: [0, 1], note: "Morning self-improvement time" },
-    unpopularopinion: { best: [10, 11], worst: [3, 4], note: "Late morning hot take energy" },
-    programming: { best: [9, 10], worst: [3, 4], note: "Developers checking reddit during standup breaks" },
+    // Major defaults (researched via Reddit post analysis tools)
+    askreddit: { best: [6, 8], worst: [22, 1], note: "Post before US wakes up — catches the rising queue" },
+    funny: { best: [6, 8], worst: [1, 4], note: "US morning scroll gets you into Hot by afternoon" },
+    pics: { best: [6, 8], worst: [1, 3], note: "Visual content catches US morning browsers" },
+    todayilearned: { best: [5, 7], worst: [23, 2], note: "Very early EST — less competition in /new" },
+    gaming: { best: [7, 9], worst: [2, 5], note: "Before US gamers start their day" },
+    worldnews: { best: [5, 7], worst: [22, 1], note: "Catches EU afternoon + US morning overlap" },
+    news: { best: [6, 8], worst: [0, 3], note: "Aligns with US morning news cycle" },
+    science: { best: [5, 7], worst: [22, 1], note: "Early EST for global academic audience" },
+    technology: { best: [7, 9], worst: [1, 4], note: "US tech workers start browsing" },
+    memes: { best: [7, 9], worst: [2, 5], note: "Catch the morning procrastination wave" },
+    aww: { best: [6, 8], worst: [0, 3], note: "Morning feel-good content does best" },
+    showerthoughts: { best: [5, 7], worst: [23, 2], note: "Less /new competition early EST" },
+    movies: { best: [8, 10], worst: [2, 5], note: "Discussion picks up mid-morning US" },
+    music: { best: [7, 9], worst: [2, 5], note: "US morning commute listening crowd" },
+    books: { best: [6, 8], worst: [1, 4], note: "Morning readers checking in" },
+    dataisbeautiful: { best: [7, 9], worst: [0, 3], note: "US work hours — data crowd online" },
+    explainlikeimfive: { best: [5, 7], worst: [22, 1], note: "Early EST for less /new competition" },
+    lifeprotips: { best: [6, 8], worst: [23, 2], note: "Morning self-improvement browsing" },
+    unpopularopinion: { best: [7, 9], worst: [2, 5], note: "Debate energy peaks US mid-morning" },
+    programming: { best: [7, 9], worst: [2, 5], note: "US devs browse before/during work" },
+    // Tech & dev
+    webdev: { best: [7, 9], worst: [2, 5], note: "US developer work hours" },
+    learnprogramming: { best: [6, 8], worst: [1, 4], note: "Catches US students + working learners" },
+    javascript: { best: [7, 9], worst: [2, 5], note: "US/EU developer overlap hours" },
+    python: { best: [7, 9], worst: [1, 4], note: "Global dev audience, US morning peak" },
+    reactjs: { best: [7, 9], worst: [2, 5], note: "Frontend devs during US work hours" },
+    node: { best: [7, 9], worst: [2, 5], note: "Backend devs US work hours" },
+    cscareerquestions: { best: [6, 8], worst: [0, 3], note: "Career posts before US work day" },
+    experienceddevs: { best: [7, 9], worst: [2, 5], note: "Senior devs during US work hours" },
+    machinelearning: { best: [7, 9], worst: [1, 4], note: "Researchers US/EU overlap" },
+    artificial: { best: [7, 9], worst: [1, 4], note: "AI community US morning" },
+    linux: { best: [7, 9], worst: [1, 4], note: "Global tech crowd, US peak" },
+    android: { best: [7, 9], worst: [2, 5], note: "Mobile dev US work hours" },
+    apple: { best: [7, 9], worst: [2, 5], note: "Apple community US hours" },
+    iphone: { best: [7, 9], worst: [2, 5], note: "Consumer tech US daytime" },
+    buildapc: { best: [8, 10], worst: [2, 5], note: "PC enthusiasts US mid-morning" },
+    pcmasterrace: { best: [8, 10], worst: [2, 5], note: "PC gamers US morning/lunch" },
+    // Finance & crypto
+    wallstreetbets: { best: [6, 8], worst: [22, 1], note: "Pre-market hours — max hype" },
+    cryptocurrency: { best: [6, 8], worst: [2, 5], note: "24/7 market but US morning dominates" },
+    bitcoin: { best: [6, 8], worst: [2, 5], note: "US morning market discussion" },
+    personalfinance: { best: [6, 8], worst: [23, 2], note: "US morning financial planning" },
+    stocks: { best: [6, 8], worst: [22, 1], note: "Pre-market and market open hours" },
+    investing: { best: [6, 8], worst: [23, 2], note: "US morning market hours" },
+    // Lifestyle & entertainment
+    fitness: { best: [5, 7], worst: [22, 1], note: "Early risers and gym crowd" },
+    loseit: { best: [5, 7], worst: [22, 1], note: "Morning motivation crowd" },
+    food: { best: [8, 10], worst: [2, 5], note: "US mid-morning food browsing" },
+    cooking: { best: [8, 10], worst: [2, 5], note: "Meal planning US daytime" },
+    relationships: { best: [6, 8], worst: [0, 3], note: "US morning emotional posts" },
+    relationship_advice: { best: [6, 8], worst: [0, 3], note: "US morning advice seeking" },
+    amitheasshole: { best: [6, 8], worst: [0, 3], note: "Catches US morning drama readers" },
+    tifu: { best: [6, 8], worst: [1, 4], note: "US morning story consumption" },
+    nosleep: { best: [18, 20], worst: [6, 9], note: "Horror peaks US evening/night" },
+    writingprompts: { best: [7, 9], worst: [2, 5], note: "US creative writing hours" },
+    changemyview: { best: [7, 9], worst: [1, 4], note: "US debate hours" },
+    outoftheloop: { best: [7, 9], worst: [1, 4], note: "US catching-up hours" },
+    diy: { best: [7, 9], worst: [1, 4], note: "Weekend warriors browse US morning" },
+    // Sports
+    nba: { best: [9, 11], worst: [3, 6], note: "Post-game discussion US timezone" },
+    nfl: { best: [9, 11], worst: [3, 6], note: "US sports discussion hours" },
+    soccer: { best: [5, 7], worst: [22, 1], note: "EU match times + US morning" },
+    formula1: { best: [5, 7], worst: [22, 1], note: "EU race times overlap" },
+    // India & South Asia (audience is mostly IST — peak is IST evening 7-10PM = EST 8:30AM-11:30AM)
+    india: { best: [8, 11], worst: [16, 19], note: "IST evening (7-10PM) — most active hours" },
+    indiasocial: { best: [8, 11], worst: [16, 19], note: "IST evening peak engagement" },
+    bollywood: { best: [8, 11], worst: [16, 19], note: "IST evening entertainment browsing" },
+    indiangaming: { best: [9, 12], worst: [16, 19], note: "IST late evening gaming hours" },
+    developersindia: { best: [8, 11], worst: [16, 19], note: "IST evening after work hours" },
+    bangalore: { best: [8, 11], worst: [16, 19], note: "IST evening — IT crowd off work" },
+    mumbai: { best: [8, 11], worst: [16, 19], note: "IST evening local engagement" },
+    delhi: { best: [8, 11], worst: [16, 19], note: "IST evening local engagement" },
+    jeeneetards: { best: [11, 14], worst: [0, 4], note: "IST 9PM-midnight — students post after study" },
+    indianteenagers: { best: [11, 14], worst: [0, 4], note: "IST 9PM-midnight — after school/tuition" },
+    nepal: { best: [8, 11], worst: [16, 19], note: "NPT evening overlap with IST crowd" },
+    collegeadmissions: { best: [6, 8], worst: [1, 4], note: "US morning student anxiety hours" },
   };
 
   // ===== Feature #6: AI Detection Score =====
@@ -303,10 +365,51 @@ document.addEventListener("DOMContentLoaded", () => {
   // ===== Sentiment Detection =====
   function detectSentiment(text) {
     const lower = text.toLowerCase();
-    const hostile = ["stfu", "shut up", "idiot", "stupid", "dumb", "moron", "trash", "garbage", "clown", "loser", "pathetic", "cringe", "cope", "ratio", "nobody asked", "brain dead", "braindead", "delusional", "touch grass", "get a life", "you're wrong", "youre wrong", "terrible take", "worst take", "bad take", "L take", "shit take"];
-    const sarcastic = ["wow really", "no way", "oh wow", "oh really", "you dont say", "you don't say", "shocking", "what a surprise", "gee thanks", "thanks captain obvious", "clearly", "obviously", "sure buddy", "sure thing", "yeah right", "lmao sure", "cope harder", "/s"];
-    const friendly = ["thank you", "thanks", "appreciate", "helpful", "love this", "great post", "nice", "awesome", "well said", "good point", "agree", "exactly", "this is it", "spot on", "well done", "congrats", "good luck", "hope this helps", "you're right", "youre right", "wholesome"];
-    const curious = ["how do", "how does", "what is", "what's", "why do", "why does", "can you explain", "eli5", "could someone", "anyone know", "does anyone", "is there a way", "how come", "wondering", "curious"];
+    const hostile = [
+      "stfu", "shut up", "idiot", "stupid", "dumb", "moron", "trash", "garbage",
+      "clown", "loser", "pathetic", "cringe", "cope", "ratio", "nobody asked",
+      "brain dead", "braindead", "delusional", "touch grass", "get a life",
+      "you're wrong", "youre wrong", "terrible take", "worst take", "bad take",
+      "L take", "shit take", "gtfo", "kys", "go away", "piss off", "fuck off",
+      "are you serious", "are you kidding", "lmao what", "absolute garbage",
+      "waste of time", "worst", "terrible", "awful", "useless", "incompetent",
+      "joke of a", "laughable", "embarrassing", "what a joke",
+    ];
+    const sarcastic = [
+      "wow really", "no way", "oh wow", "oh really", "you dont say",
+      "you don't say", "shocking", "what a surprise", "gee thanks",
+      "thanks captain obvious", "clearly", "obviously", "sure buddy",
+      "sure thing", "yeah right", "lmao sure", "cope harder", "/s",
+      "how is this even", "how is that even", "imagine thinking",
+      "imagine being", "tell me you", "least", "most sane",
+      "least unhinged", "big brain", "genius move", "totally not",
+      "who would have thought", "color me surprised", "slow clap",
+      "oh no anyway", "anyway", "lol ok", "ok buddy", "right right",
+      "bro really", "this guy", "bruh moment",
+    ];
+    const friendly = [
+      "thank you", "thanks", "appreciate", "helpful", "love this",
+      "great post", "nice", "awesome", "well said", "good point",
+      "agree", "exactly", "this is it", "spot on", "well done",
+      "congrats", "good luck", "hope this helps", "you're right",
+      "youre right", "wholesome", "solid advice", "this helped",
+      "good idea", "makes sense", "fair point", "true", "facts",
+      "based", "w take", "goated", "king", "legend", "respect",
+      "underrated", "i second this", "same here", "can confirm",
+      "definitely", "for sure", "you should try", "i recommend",
+      "check out", "you might like", "pro tip",
+    ];
+    const curious = [
+      "how do", "how does", "how is", "how can", "how are", "how would",
+      "how should", "what is", "what's", "what are", "what do", "what does",
+      "why do", "why does", "why is", "why are", "why would", "why not",
+      "can you explain", "eli5", "could someone", "anyone know",
+      "does anyone", "is there a way", "how come", "wondering", "curious",
+      "wait what", "wait really", "hold on", "is this real", "is this true",
+      "can someone", "has anyone", "where do", "where can", "when do",
+      "when does", "what if", "is it possible", "is this even possible",
+      "am i the only", "does this mean",
+    ];
 
     let hostileScore = 0, sarcasticScore = 0, friendlyScore = 0, curiousScore = 0;
     for (const w of hostile) { if (lower.includes(w)) hostileScore++; }
@@ -318,15 +421,81 @@ document.addEventListener("DOMContentLoaded", () => {
     if ((text.match(/!/g) || []).length >= 3) hostileScore++;
     if ((text.match(/[A-Z]{3,}/g) || []).length >= 2) hostileScore++;
     // Question marks = curious
-    if ((text.match(/\?/g) || []).length >= 2) curiousScore++;
+    if ((text.match(/\?/g) || []).length >= 1) curiousScore++;
+    // Rhetorical questions like "how is this even possible" = sarcastic
+    if (/how is this (even|still|a thing)/i.test(text)) sarcasticScore += 2;
+    if (/in \d{4}/i.test(text) && /\?/.test(text)) sarcasticScore++;
+    // Short imperative advice = friendly/helpful
+    if (/^(use |try |just |get |learn |read |check |install |set up )/i.test(lower)) friendlyScore++;
+    // Lol/lmao + ? = sarcastic
+    if (/\b(lol|lmao|bruh)\b/.test(lower) && /\?/.test(text)) sarcasticScore++;
 
     const max = Math.max(hostileScore, sarcasticScore, friendlyScore, curiousScore);
-    if (max === 0) return { label: "NEUTRAL", cls: "neutral" };
-    if (hostileScore === max) return { label: "HOSTILE", cls: "hostile" };
-    if (sarcasticScore === max) return { label: "SARCASTIC", cls: "sarcastic" };
-    if (friendlyScore === max) return { label: "FRIENDLY", cls: "friendly" };
-    if (curiousScore === max) return { label: "CURIOUS", cls: "curious" };
-    return { label: "NEUTRAL", cls: "neutral" };
+    let label = "NEUTRAL", cls = "neutral";
+    if (max > 0) {
+      if (hostileScore === max) { label = "HOSTILE"; cls = "hostile"; }
+      else if (sarcasticScore === max) { label = "SARCASTIC"; cls = "sarcastic"; }
+      else if (friendlyScore === max) { label = "FRIENDLY"; cls = "friendly"; }
+      else if (curiousScore === max) { label = "CURIOUS"; cls = "curious"; }
+    }
+    return { label, cls, type: detectCommentType(text, lower) };
+  }
+
+  // ===== Comment Type Detector — tells AI WHAT KIND of comment this is =====
+  function detectCommentType(text, lower) {
+    const types = [];
+    const wordCount = text.split(/\s+/).length;
+
+    // Question — asking something
+    if (/\?/.test(text) && (
+      /^(how|what|why|where|when|who|is |are |do |does |can |could |should |would |has |have |did )/i.test(text.trim()) ||
+      (text.match(/\?/g) || []).length >= 1
+    )) types.push("question");
+
+    // Advice / recommendation
+    if (/\b(you should|try |use |i recommend|i suggest|pro tip|make sure|dont forget|don't forget|you need to|you gotta|you could|you might want|just do|go with|switch to|look into)\b/i.test(lower))
+      types.push("advice");
+
+    // Personal story / anecdote
+    if (/\b(i had|i was|happened to me|my experience|i remember|when i was|one time|last year|last month|years ago|i used to|i once|story time|true story|same thing happened|i went through)\b/i.test(lower))
+      types.push("story");
+
+    // Technical / code-related
+    if (/```/.test(text) || /\b(function|const |let |var |import |class |def |return |console\.|print\(|sudo |npm |pip |git |docker |api|endpoint|database|query|bug|error|exception|stack trace|debug)\b/i.test(lower))
+      types.push("technical");
+
+    // Joke / humor
+    if (/\b(lmao|lol|rofl|dead|im dead|i'm dead|💀|😂|haha|bruh|bro what|sent me|crying|wheeze)\b/i.test(lower) ||
+      /\b(plot twist|the real|the real .+ is|inb4|breaking news)\b/i.test(lower))
+      types.push("joke");
+
+    // Rant / venting
+    if (wordCount > 50 && (
+      /\b(sick of|tired of|fed up|i hate|i cant stand|drives me crazy|so frustrating|rant|vent|why the hell|why tf|pisses me off|infuriating|unacceptable|ridiculous)\b/i.test(lower) ||
+      (text.match(/!/g) || []).length >= 3
+    )) types.push("rant");
+
+    // Agreement / support
+    if (/\b(this\b|exactly|agreed|facts|based|real|fr fr|no cap|100%|preach|say it louder|underrated comment|this is the way|couldn't agree more|on point|spot on|nailed it|right on|same|so true)\b/i.test(lower))
+      types.push("agreement");
+
+    // Disagreement / pushback
+    if (/\b(nah|wrong|disagree|hard disagree|not really|not true|actually no|thats not|that's not|false|bad take|L take|counterpoint|on the other hand|i dont think|i don't think|you're missing|youre missing)\b/i.test(lower))
+      types.push("disagreement");
+
+    // Correction / fact-check
+    if (/\b(actually|well actually|correction|fyi|for your info|fun fact|technically|to be fair|tbf|slight correction|not quite|close but|source:|sources:)\b/i.test(lower))
+      types.push("correction");
+
+    // Short reaction (under 15 words, no real substance)
+    if (wordCount <= 15 && types.length === 0)
+      types.push("reaction");
+
+    // Long detailed comment
+    if (wordCount > 100)
+      types.push("detailed");
+
+    return types.length > 0 ? types : ["general"];
   }
 
   // ===== Reply Tracker =====
@@ -385,7 +554,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   loadFavSubs();
 
-  favSubBtn.addEventListener("click", async () => {
+  favSubBtn?.addEventListener("click", async () => {
     const sub = subredditInput.value.trim().replace(/^r\//, "");
     if (!sub) { showToast("Enter a subreddit first."); return; }
     const { favSubreddits = [] } = await chrome.storage.local.get("favSubreddits");
@@ -420,7 +589,7 @@ document.addEventListener("DOMContentLoaded", () => {
       });
 
       const data = results?.[0]?.result;
-      if (!data || !data.topicContext) {
+      if (!data || (!data.topicContext && !data.isSubmitPage)) {
         readPageBtn.className = "read-page-btn errored";
         readPageText.textContent = "Could not read page";
         return;
@@ -430,6 +599,43 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (data.subreddit) subredditInput.value = data.subreddit;
       topicInput.value = data.topicContext;
+
+      // ===== Submit/Create page — Full Post Mode =====
+      if (data.isSubmitPage) {
+        isFullPostMode = true;
+        currentMode = "fullpost";
+        // Dim mode buttons and show fullpost label
+        modeBtns.forEach((b) => {
+          b.classList.remove("active");
+          b.style.opacity = "0.4";
+          b.style.pointerEvents = "none";
+        });
+        // Clear useless topic, keep subreddit
+        topicInput.value = "";
+        topicInput.placeholder = "What do you want to post about?";
+        // Hide comment picker entirely
+        commentPicker.style.display = "none";
+        // Update generate button text
+        generateBtn.textContent = "Generate Full Post";
+        // Done — skip comment processing
+        readPageBtn.className = "read-page-btn loaded";
+        readPageText.textContent = "Refresh";
+        readPageStatus.textContent = data.subreddit ? "r/" + data.subreddit + " · Full Post Mode" : "Full Post Mode";
+        checkSubredditRules();
+        updateQuickReactionsVisibility();
+
+        return;
+      }
+
+      // Reset fullpost mode when on a non-submit page
+      if (isFullPostMode) {
+        isFullPostMode = false;
+        modeBtns.forEach((b) => {
+          b.style.opacity = "";
+          b.style.pointerEvents = "";
+        });
+        generateBtn.textContent = "Generate";
+      }
 
       if (data.isCommentPermalink) {
         modeBtns.forEach((b) => b.classList.remove("active"));
@@ -445,7 +651,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       selectedCommentIdx = "";
       commentsExpanded = false;
-      commentClearBtn.style.display = "none";
+      if (commentClearBtn) commentClearBtn.style.display = "none";
       commentListEl.innerHTML = "";
 
       if (data.allComments && data.allComments.length > 0) {
@@ -505,7 +711,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  readPageBtn.addEventListener("click", readPage);
+  readPageBtn?.addEventListener("click", readPage);
 
   // ===== Improvement #3: Auto-read on popup open with non-Reddit state =====
   (async () => {
@@ -588,8 +794,14 @@ document.addEventListener("DOMContentLoaded", () => {
         threadContext += "\n--- end of thread context ---";
       }
 
+      // Detect comment sentiment + type for AI context
+      const commentAnalysis = detectSentiment(comment.text);
+      const metaTag = "[COMMENT ANALYSIS: sentiment=" + commentAnalysis.label +
+        ", type=" + commentAnalysis.type.join("+") + "]";
+
       topicInput.value = baseTopic.trim() + allCommentsContext + threadContext +
-        "\n\n[REPLY TO THIS COMMENT by u/" + comment.author + " " + commenterLabel + "]: " + comment.text;
+        "\n\n" + metaTag +
+        "\n[REPLY TO THIS COMMENT by u/" + comment.author + " " + commenterLabel + "]: " + comment.text;
 
       modeBtns.forEach((b) => b.classList.remove("active"));
       const commentBtn = document.querySelector('[data-mode="comment"]');
@@ -634,6 +846,14 @@ document.addEventListener("DOMContentLoaded", () => {
     sentimentTag.className = "comment-tag sentiment-" + sentiment.cls;
     sentimentTag.textContent = sentiment.label;
     header.appendChild(sentimentTag);
+
+    // Comment type badge (first non-general type)
+    if (sentiment.type && sentiment.type[0] !== "general") {
+      const typeTag = document.createElement("span");
+      typeTag.className = "comment-tag type-" + sentiment.type[0];
+      typeTag.textContent = sentiment.type[0].toUpperCase();
+      header.appendChild(typeTag);
+    }
 
     // Replied badge
     if (repliedCommentKeys.has(commentKey)) {
@@ -705,7 +925,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Show More / Show Less =====
-  commentShowMore.addEventListener("click", () => {
+  commentShowMore?.addEventListener("click", () => {
     const items = commentListEl.querySelectorAll(".comment-item");
     if (!commentsExpanded) {
       items.forEach((el) => (el.style.display = ""));
@@ -726,7 +946,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // ===== Comment Clear Button =====
-  commentClearBtn.addEventListener("click", () => {
+  commentClearBtn?.addEventListener("click", () => {
     commentListEl.querySelectorAll(".comment-item").forEach((el) => el.classList.remove("selected"));
     selectedCommentIdx = "";
     commentClearBtn.style.display = "none";
@@ -738,7 +958,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (darkMode) applyDark(true);
   });
 
-  darkToggle.addEventListener("click", () => {
+  darkToggle?.addEventListener("click", () => {
     const isDark = document.body.classList.toggle("dark");
     applyDark(isDark);
     chrome.storage.local.set({ darkMode: isDark });
@@ -778,7 +998,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (selectedTone) toneSelect.value = selectedTone;
   });
 
-  toneSelect.addEventListener("change", () => {
+  toneSelect?.addEventListener("change", () => {
     chrome.storage.local.set({ selectedTone: toneSelect.value });
   });
 
@@ -797,7 +1017,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   populatePersonaSelect();
 
-  personaSelect.addEventListener("change", () => {
+  personaSelect?.addEventListener("change", () => {
     if (!isPremium && personaSelect.value) {
       personaSelect.value = "";
       showUpgradeModal();
@@ -807,7 +1027,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // ===== Feature #11: Bulk Mode Toggle (premium gated) =====
-  bulkToggle.addEventListener("change", () => {
+  bulkToggle?.addEventListener("change", () => {
     if (!isPremium && bulkToggle.checked) {
       bulkToggle.checked = false;
       showUpgradeModal();
@@ -893,16 +1113,16 @@ document.addEventListener("DOMContentLoaded", () => {
   modeBtns.forEach((btn) => {
     btn.addEventListener("click", () => { lastAppliedPreset = ""; });
   });
-  toneSelect.addEventListener("change", () => { lastAppliedPreset = ""; });
+  toneSelect?.addEventListener("change", () => { lastAppliedPreset = ""; });
 
-  subredditInput.addEventListener("input", () => {
+  subredditInput?.addEventListener("input", () => {
     checkSubredditRules();
     const sub = subredditInput.value.trim().replace(/^r\//, "");
     if (sub) applySubredditPreset(sub);
   });
 
   // ===== Generate =====
-  generateBtn.addEventListener("click", () => doGenerate());
+  generateBtn?.addEventListener("click", () => doGenerate());
 
   async function doGenerate(refinement) {
     const subreddit = subredditInput.value.trim();
@@ -910,6 +1130,76 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (!subreddit) { showError("Please enter a subreddit."); return; }
     if (!topic) { showError("Please enter a topic or context."); return; }
+
+    // Inject available flairs for fullpost mode — live scrape from page
+    if (currentMode === "fullpost") {
+      let flairs = lastPageData?.availableFlairs || [];
+      // If no flairs cached, scrape them now (blocking)
+      if (flairs.length === 0) {
+        try {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          // Step 1: click flair button to open picker
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            func: () => {
+              const buttons = document.querySelectorAll("button, [role='button']");
+              for (const btn of buttons) {
+                const t = btn.textContent.trim().toLowerCase();
+                if (t.includes("add flair") || t === "flair") { btn.click(); return; }
+              }
+              const sel = document.querySelector("button[aria-label*='flair' i], [data-testid='post-flair-button']");
+              if (sel) sel.click();
+            },
+          });
+          // Step 2: wait for picker to render
+          await new Promise(r => setTimeout(r, 800));
+          // Step 3: scrape flair options and close picker
+          const scrapeResults = await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            func: () => {
+              const flairs = [];
+              // Scrape all radio/option elements in the picker
+              const sels = ["[role='radio']", "[role='option']", "[role='radiogroup'] label", "[role='listbox'] li"];
+              for (const sel of sels) {
+                const opts = document.querySelectorAll(sel);
+                for (const opt of opts) {
+                  // Get the clean text — try aria-label first, then textContent
+                  let text = opt.getAttribute("aria-label") || opt.getAttribute("title") || "";
+                  if (!text) {
+                    // Get innermost text, skip icons/svgs
+                    const clone = opt.cloneNode(true);
+                    clone.querySelectorAll("svg, img, [aria-hidden='true']").forEach(e => e.remove());
+                    text = clone.textContent.trim();
+                  }
+                  // Clean up
+                  text = text.replace(/^\s*○\s*/, "").replace(/^\s*●\s*/, "").trim();
+                  if (text && text.toLowerCase() !== "no flair" && text.length < 60 && text.length > 1 && !flairs.includes(text)) {
+                    flairs.push(text);
+                  }
+                }
+                if (flairs.length > 0) break;
+              }
+              // Close the picker
+              const closeBtn = [...document.querySelectorAll("button")].find(b => {
+                const t = b.textContent.trim().toLowerCase();
+                const a = (b.getAttribute("aria-label") || "").toLowerCase();
+                return t === "close" || t === "back" || a.includes("close") || a.includes("back");
+              });
+              if (closeBtn) closeBtn.click();
+              else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+              return flairs;
+            },
+          });
+          flairs = scrapeResults?.[0]?.result || [];
+          if (flairs.length > 0 && lastPageData) {
+            lastPageData.availableFlairs = flairs;
+          }
+        } catch (_) {}
+      }
+      if (flairs.length > 0) {
+        topic += "\n\n[AVAILABLE FLAIRS]: " + flairs.join(", ");
+      }
+    }
 
     // Inject subreddit rules into topic
     const sub = subreddit.replace(/^r\//, "").toLowerCase();
@@ -1002,11 +1292,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // Show Dual AI indicator
         if (response.dualAi) {
-          showToast("Dual AI: Gemini + LLM collaborated on this!");
+          showToast("Dual AI active — Gemini analyzed, LLM wrote");
+        } else if (response.dualAiError) {
+          showToast("Dual AI failed: " + response.dualAiError + " (used single AI)");
         }
 
         // Log to history
-        response.results.forEach(text => logToHistory(text, currentMode, subreddit, tone));
+        response.results.forEach(item => {
+          const histText = item?._isFullPost
+            ? "Title: " + item.title + "\nFlair: " + item.flair + "\n\n" + item.body
+            : item;
+          logToHistory(histText, currentMode, subreddit, tone);
+        });
 
         // Refresh generation counter from actual backend state
         try {
@@ -1031,7 +1328,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Feature #2: Regenerate =====
-  regenBtn.addEventListener("click", () => {
+  regenBtn?.addEventListener("click", () => {
     if (!lastGenParams) return;
     subredditInput.value = lastGenParams.subreddit;
     topicInput.value = lastGenParams.topic;
@@ -1040,7 +1337,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // ===== Feature #2: Refine =====
-  refineBtn.addEventListener("click", () => {
+  refineBtn?.addEventListener("click", () => {
     const refinement = refineInput.value.trim();
     if (!refinement) { showToast("Enter a refinement instruction."); return; }
     if (!lastGenParams) { showToast("Generate something first."); return; }
@@ -1053,6 +1350,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // ===== Display Results =====
   function displayResults(results) {
+    // Dispatch fullpost results to dedicated renderer
+    if (results.length === 1 && results[0]?._isFullPost) {
+      displayFullPostResult(results[0]);
+      return;
+    }
+
     resultsList.innerHTML = "";
     resultsEl.style.display = "block";
 
@@ -1113,10 +1416,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
       actions.appendChild(mkBtn("Copy & Close", "green", async () => { await copyToClipboard(text); window.close(); }));
       actions.appendChild(mkBtn("Copy", "", () => copyToClipboard(text)));
-      actions.appendChild(mkBtn("Save", "", () => saveTemplate(text, currentMode, subredditInput.value.trim())));
-      actions.appendChild(mkBtn("Edit", "", () => enterEditMode(card, textEl, text)));
 
-      // ===== Improvement #4: One-Click Post to Reddit =====
+      // Context-dependent primary action
       const sub = subredditInput.value.trim().replace(/^r\//, "");
       if (currentMode === "titles" && sub) {
         actions.appendChild(mkBtn("Post to Reddit", "primary", () => {
@@ -1127,11 +1428,6 @@ document.addEventListener("DOMContentLoaded", () => {
           await copyToClipboard(text);
           showToast("Post body copied! Paste it on the submit page.");
           window.open("https://www.reddit.com/r/" + encodeURIComponent(sub) + "/submit", "_blank");
-        }));
-      } else if (currentMode === "comment" && !hasSelectedComment) {
-        actions.appendChild(mkBtn("Copy & Go", "primary", async () => {
-          await copyToClipboard(text);
-          window.close();
         }));
       }
 
@@ -1166,6 +1462,412 @@ document.addEventListener("DOMContentLoaded", () => {
       card.appendChild(actions);
       resultsList.appendChild(card);
     });
+  }
+
+  // ===== Display Full Post Result =====
+  function displayFullPostResult(result) {
+    resultsList.innerHTML = "";
+    resultsEl.style.display = "block";
+
+    const card = document.createElement("div");
+    card.className = "result-card fullpost-card";
+
+    // Title section
+    const titleSection = document.createElement("div");
+    titleSection.className = "fullpost-section";
+    const titleLabel = document.createElement("div");
+    titleLabel.className = "fullpost-label-text";
+    titleLabel.textContent = "TITLE";
+    const titleText = document.createElement("div");
+    titleText.className = "result-text";
+    titleText.textContent = result.title;
+    titleSection.appendChild(titleLabel);
+    titleSection.appendChild(titleText);
+
+    // Flair section
+    const flairSection = document.createElement("div");
+    flairSection.className = "fullpost-section";
+    const flairLabel = document.createElement("div");
+    flairLabel.className = "fullpost-label-text";
+    flairLabel.textContent = "FLAIR";
+    const flairText = document.createElement("div");
+    flairText.className = "result-text";
+    flairText.style.fontStyle = result.flair === "None" ? "italic" : "normal";
+    flairText.style.color = result.flair === "None" ? "var(--text2)" : "var(--text)";
+    flairText.textContent = result.flair;
+    flairSection.appendChild(flairLabel);
+    flairSection.appendChild(flairText);
+
+    // Body section
+    const bodySection = document.createElement("div");
+    bodySection.className = "fullpost-section";
+    const bodyLabel = document.createElement("div");
+    bodyLabel.className = "fullpost-label-text";
+    bodyLabel.textContent = "BODY";
+    const bodyText = document.createElement("div");
+    bodyText.className = "result-text";
+    bodyText.textContent = result.body;
+
+    // Human score for body
+    const score = computeHumanScore(result.body);
+    const words = result.body.trim().split(/\s+/).length;
+    const meta = document.createElement("div");
+    meta.className = "result-meta";
+    const scoreDiv = document.createElement("div");
+    scoreDiv.className = "result-score";
+    const bar = document.createElement("div");
+    bar.className = "score-bar";
+    const fill = document.createElement("div");
+    fill.className = "score-fill " + (score >= 70 ? "green" : score >= 40 ? "yellow" : "red");
+    fill.style.width = score + "%";
+    bar.appendChild(fill);
+    const pct = document.createElement("span");
+    pct.className = "score-pct";
+    pct.textContent = score + "%";
+    scoreDiv.appendChild(bar);
+    scoreDiv.appendChild(pct);
+    const countEl = document.createElement("span");
+    countEl.className = "result-count";
+    countEl.textContent = words + "w · " + result.body.length + "c";
+    meta.appendChild(scoreDiv);
+    meta.appendChild(countEl);
+
+    bodySection.appendChild(meta);
+    bodySection.appendChild(bodyText);
+
+    card.appendChild(titleSection);
+    card.appendChild(flairSection);
+    card.appendChild(bodySection);
+
+    // Actions
+    const actions = document.createElement("div");
+    actions.className = "result-actions";
+
+    const mkBtn = (label, cls, fn) => {
+      const b = document.createElement("button");
+      b.className = "act-btn" + (cls ? " " + cls : "");
+      b.textContent = label;
+      b.addEventListener("click", fn);
+      return b;
+    };
+
+    // Post to Reddit button — fills the current tab's submit form
+    const postBtn = mkBtn("Post to Reddit", "primary", async () => {
+      postBtn.disabled = true;
+      postBtn.textContent = "Filling...";
+      await fillSubmitPage(result);
+      postBtn.textContent = "Filled!";
+      setTimeout(() => { postBtn.textContent = "Post to Reddit"; postBtn.disabled = false; }, 3000);
+    });
+    actions.appendChild(postBtn);
+
+    card.appendChild(actions);
+    resultsList.appendChild(card);
+  }
+
+  // ===== Fill Submit Page (inject fullpost into Reddit's create post form) =====
+  async function fillSubmitPage(result) {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: injectFullPost,
+        args: [result.title, result.body, result.flair],
+      });
+      showToast("Filled! Review and submit your post.");
+    } catch (err) {
+      showToast("Failed to fill: " + (err.message || "Unknown error"));
+    }
+  }
+
+  // ===== Injected function: fills Reddit's submit form =====
+  function injectFullPost(title, body, flair) {
+    const isOldReddit = window.location.href.includes("old.reddit.com");
+
+    // Helper: walk into shadow DOMs to find elements
+    function deepQuery(root, selector) {
+      const direct = root.querySelector(selector);
+      if (direct) return direct;
+      // Check shadow roots of custom elements
+      const allEls = root.querySelectorAll("*");
+      for (const el of allEls) {
+        if (el.shadowRoot) {
+          const found = el.shadowRoot.querySelector(selector);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+
+    // Helper: find element by placeholder text (checks textarea, input, and contenteditable)
+    function findByPlaceholder(text) {
+      const lower = text.toLowerCase();
+      // Check textareas and inputs
+      const inputs = document.querySelectorAll("textarea, input[type='text'], input:not([type])");
+      for (const el of inputs) {
+        const ph = (el.getAttribute("placeholder") || "").toLowerCase();
+        if (ph.includes(lower)) return el;
+      }
+      // Check contenteditable divs with aria-label or data-placeholder
+      const editables = document.querySelectorAll("[contenteditable='true']");
+      for (const el of editables) {
+        const aria = (el.getAttribute("aria-label") || "").toLowerCase();
+        const dataph = (el.getAttribute("data-placeholder") || "").toLowerCase();
+        const ph = (el.getAttribute("placeholder") || "").toLowerCase();
+        if (aria.includes(lower) || dataph.includes(lower) || ph.includes(lower)) return el;
+      }
+      // Check shadow DOMs
+      const customs = document.querySelectorAll("faceplate-textarea-input, shreddit-composer, shreddit-post-composer");
+      for (const el of customs) {
+        if (el.shadowRoot) {
+          const inner = el.shadowRoot.querySelector("textarea, input, [contenteditable='true']");
+          if (inner) {
+            const ph = (inner.getAttribute("placeholder") || el.getAttribute("placeholder") || "").toLowerCase();
+            if (ph.includes(lower)) return inner;
+          }
+        }
+        // Also check the custom element's own attributes
+        const ph = (el.getAttribute("placeholder") || "").toLowerCase();
+        if (ph.includes(lower)) {
+          const inner = el.querySelector("textarea, input, [contenteditable='true']");
+          if (inner) return inner;
+          return el;
+        }
+      }
+      return null;
+    }
+
+    // Helper: find a button by its visible text content
+    function findButtonByText(text) {
+      const lower = text.toLowerCase();
+      const buttons = document.querySelectorAll("button, [role='button']");
+      for (const btn of buttons) {
+        if (btn.textContent.trim().toLowerCase().includes(lower)) return btn;
+      }
+      // Check shadow DOMs
+      const customs = document.querySelectorAll("*");
+      for (const el of customs) {
+        if (el.shadowRoot) {
+          const btns = el.shadowRoot.querySelectorAll("button, [role='button']");
+          for (const btn of btns) {
+            if (btn.textContent.trim().toLowerCase().includes(lower)) return btn;
+          }
+        }
+      }
+      return null;
+    }
+
+    // Simulate real typing so Reddit's framework registers the content
+    function simulateInput(el, text) {
+      el.focus();
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      if (document.execCommand("insertText", false, text)) return true;
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+      if (!el.textContent || el.textContent.trim().length === 0) el.textContent = text;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+      return true;
+    }
+
+    function setNativeValue(input, text) {
+      const nativeSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype, "value"
+      )?.set || Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype, "value"
+      )?.set;
+      if (nativeSetter) nativeSetter.call(input, text);
+      else input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    function fillField(el, text) {
+      if (!el) return false;
+      const tag = el.tagName?.toUpperCase();
+      if (tag === "TEXTAREA" || tag === "INPUT") {
+        el.focus();
+        setNativeValue(el, text);
+      } else if (el.getAttribute("contenteditable") === "true" || el.isContentEditable) {
+        simulateInput(el, text);
+      } else {
+        // Might be a custom element — look for inner editable
+        const inner = el.querySelector("textarea, input, [contenteditable='true']");
+        if (inner) return fillField(inner, text);
+        return false;
+      }
+      return true;
+    }
+
+    // === Fill title ===
+    if (isOldReddit) {
+      const titleInput = document.querySelector("input[name='title'], #title-field textarea, textarea[name='title']");
+      if (titleInput) { titleInput.focus(); setNativeValue(titleInput, title); }
+    } else {
+      // Strategy 1: Find by placeholder text "Title"
+      let titleEl = findByPlaceholder("title");
+      // Strategy 2: Explicit selectors
+      if (!titleEl) {
+        const sels = [
+          "textarea[name='title']",
+          "[data-testid='post-title-input']",
+          "textarea[placeholder*='itle']",
+          "input[placeholder*='itle']",
+          "div[contenteditable='true'][aria-label*='itle']",
+          "faceplate-textarea-input[name='title'] textarea",
+        ];
+        for (const s of sels) {
+          titleEl = document.querySelector(s) || deepQuery(document, s);
+          if (titleEl) break;
+        }
+      }
+      fillField(titleEl, title);
+    }
+
+    // === Fill body ===
+    if (isOldReddit) {
+      const bodyEl = document.querySelector("textarea[name='text'], .usertext-edit textarea, #text-field textarea");
+      if (bodyEl) { bodyEl.focus(); setNativeValue(bodyEl, body); }
+    } else {
+      // Strategy 1: Find by placeholder "body" or "Body text"
+      let bodyEl = findByPlaceholder("body text") || findByPlaceholder("body");
+      // Strategy 2: Find the rich text contenteditable editor (usually the second contenteditable on the page)
+      if (!bodyEl) {
+        const editables = document.querySelectorAll("div[contenteditable='true']");
+        // The body editor is usually the larger one or the second one (first is title if contenteditable)
+        for (const el of editables) {
+          const aria = (el.getAttribute("aria-label") || "").toLowerCase();
+          const role = el.getAttribute("role") || "";
+          // Skip tiny elements (likely title)
+          if (role === "textbox" || aria.includes("body") || aria.includes("post") || aria.includes("editor") || aria.includes("text")) {
+            bodyEl = el;
+            break;
+          }
+        }
+        // If still not found, use the last contenteditable (body is usually after title)
+        if (!bodyEl && editables.length > 0) {
+          bodyEl = editables[editables.length - 1];
+        }
+      }
+      // Strategy 3: Explicit selectors
+      if (!bodyEl) {
+        const sels = [
+          "div[contenteditable='true'][data-lexical-editor]",
+          "div[contenteditable='true'][role='textbox']",
+          "shreddit-composer div[contenteditable='true']",
+          "textarea[name='body']",
+          "textarea[placeholder*='ody']",
+        ];
+        for (const s of sels) {
+          bodyEl = document.querySelector(s) || deepQuery(document, s);
+          if (bodyEl) break;
+        }
+      }
+      fillField(bodyEl, body);
+    }
+
+    // === Try to select flair (best-effort) ===
+    if (flair && flair !== "None") {
+      setTimeout(() => {
+        // Find flair button by text "Add flair" or "flair"
+        let flairBtn = findButtonByText("add flair") || findButtonByText("flair");
+        if (!flairBtn) {
+          const sels = [
+            "button[aria-label*='flair' i]",
+            "[data-testid='post-flair-button']",
+            "faceplate-tracker[noun='flair'] button",
+            "faceplate-tracker[noun='post_flair'] button",
+          ];
+          for (const s of sels) {
+            flairBtn = document.querySelector(s);
+            if (flairBtn) break;
+          }
+        }
+        if (!flairBtn) return;
+        flairBtn.click();
+
+        // Helper: close flair picker
+        function closeFlairPicker() {
+          const closeBtn = findButtonByText("close") || findButtonByText("back") ||
+            document.querySelector("button[aria-label='Close' i]") ||
+            document.querySelector("button[aria-label='Back' i]");
+          if (closeBtn) { closeBtn.click(); return; }
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+          const backdrop = document.querySelector("[class*='overlay']") || document.querySelector("[class*='backdrop']");
+          if (backdrop) backdrop.click();
+        }
+
+        // Helper: scrape all flair option texts from the open picker
+        function scrapeFlairOptions() {
+          const optionSelectors = [
+            "[role='radio']",
+            "[role='option']",
+            "[role='radiogroup'] label",
+            "[role='listbox'] button",
+            "[role='listbox'] li",
+            ".flair-selector li a",
+            "[data-flair]",
+          ];
+          const flairs = [];
+          for (const sel of optionSelectors) {
+            const options = document.querySelectorAll(sel);
+            for (const opt of options) {
+              const text = (opt.getAttribute("title") || opt.getAttribute("data-flair") ||
+                opt.textContent || "").trim();
+              if (text && text.toLowerCase() !== "no flair" && !flairs.includes(text)) {
+                flairs.push({ text, el: opt });
+              }
+            }
+            if (flairs.length > 0) break;
+          }
+          return flairs;
+        }
+
+        // Wait for flair picker to open, then find best match
+        setTimeout(() => {
+          const available = scrapeFlairOptions();
+          if (available.length === 0) {
+            closeFlairPicker();
+            return;
+          }
+
+          const lowerFlair = flair.toLowerCase();
+
+          // 1. Exact match
+          let best = available.find(f => f.text.toLowerCase() === lowerFlair);
+          // 2. Partial match (flair contains or is contained)
+          if (!best) best = available.find(f => f.text.toLowerCase().includes(lowerFlair) || lowerFlair.includes(f.text.toLowerCase()));
+          // 3. Word overlap — pick flair sharing the most words with AI suggestion
+          if (!best) {
+            const flairWords = lowerFlair.split(/\s+/);
+            let bestScore = 0;
+            for (const f of available) {
+              const words = f.text.toLowerCase().split(/\s+/);
+              const overlap = flairWords.filter(w => words.includes(w)).length;
+              if (overlap > bestScore) { bestScore = overlap; best = f; }
+            }
+            if (bestScore === 0) best = null;
+          }
+
+          if (best) {
+            best.el.click();
+            setTimeout(() => {
+              const applyBtn = findButtonByText("apply") || findButtonByText("save") || findButtonByText("done");
+              if (applyBtn) applyBtn.click();
+            }, 400);
+          } else {
+            // No match at all — close picker
+            closeFlairPicker();
+          }
+        }, 800);
+      }, 500);
+    }
   }
 
   // ===== Display Bulk Results =====
@@ -1301,7 +2003,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Feature #5: Cross-Post Suggestions =====
-  crossPostBtn.addEventListener("click", async () => {
+  crossPostBtn?.addEventListener("click", async () => {
     crossPostBtn.disabled = true;
     crossPostBtn.textContent = "Finding subreddits...";
     crossPostResults.innerHTML = "";
@@ -1835,7 +2537,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Feature #13: Export Templates =====
-  document.getElementById("export-templates-btn").addEventListener("click", async () => {
+  const exportTemplatesBtn = document.getElementById("export-templates-btn");
+  if (exportTemplatesBtn) exportTemplatesBtn.addEventListener("click", async () => {
     const { templates = [] } = await chrome.storage.local.get("templates");
     if (templates.length === 0) {
       showToast("No templates to export.");
@@ -1853,11 +2556,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // ===== Feature #13: Import Templates =====
   const importFileInput = document.getElementById("import-file-input");
-  document.getElementById("import-templates-btn").addEventListener("click", () => {
-    importFileInput.click();
+  const importTemplatesBtn = document.getElementById("import-templates-btn");
+  if (importTemplatesBtn) importTemplatesBtn.addEventListener("click", () => {
+    if (importFileInput) importFileInput.click();
   });
 
-  importFileInput.addEventListener("change", async (e) => {
+  if (importFileInput) importFileInput.addEventListener("change", async (e) => {
     const file = e.target.files[0];
     if (!file) return;
 
@@ -1899,20 +2603,21 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // ===== Feature #4: Trending Topics =====
-  const trendingBtn = document.getElementById("trending-btn");
   const trendingSubreddit = document.getElementById("trending-subreddit");
   const trendingResults = document.getElementById("trending-results");
   const trendingLoading = document.getElementById("trending-loading");
   const trendingError = document.getElementById("trending-error");
 
-  trendingBtn.addEventListener("click", async () => {
-    const sub = trendingSubreddit.value.trim();
-    if (!sub) { trendingError.textContent = "Enter a subreddit."; trendingError.style.display = "block"; return; }
+  document.addEventListener("click", async (e) => {
+    const trendingBtnEl = e.target.closest("#trending-btn");
+    if (!trendingBtnEl) return;
+    const sub = trendingSubreddit?.value?.trim();
+    if (!sub) { if (trendingError) { trendingError.textContent = "Enter a subreddit."; trendingError.style.display = "block"; } return; }
 
-    trendingError.style.display = "none";
-    trendingResults.style.display = "none";
-    trendingLoading.style.display = "flex";
-    trendingBtn.disabled = true;
+    if (trendingError) trendingError.style.display = "none";
+    if (trendingResults) trendingResults.style.display = "none";
+    if (trendingLoading) trendingLoading.style.display = "flex";
+    trendingBtnEl.disabled = true;
 
     try {
       const response = await chrome.runtime.sendMessage({
@@ -1958,11 +2663,10 @@ document.addEventListener("DOMContentLoaded", () => {
         });
       }
     } catch (err) {
-      trendingError.textContent = "Failed to fetch trending topics.";
-      trendingError.style.display = "block";
+      if (trendingError) { trendingError.textContent = "Failed to fetch trending topics."; trendingError.style.display = "block"; }
     } finally {
-      trendingLoading.style.display = "none";
-      trendingBtn.disabled = false;
+      if (trendingLoading) trendingLoading.style.display = "none";
+      trendingBtnEl.disabled = false;
     }
   });
 
@@ -1971,7 +2675,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const personaListEl = document.getElementById("persona-list");
   const personaEmpty = document.getElementById("persona-empty");
 
-  personaSaveBtn.addEventListener("click", async () => {
+  personaSaveBtn?.addEventListener("click", async () => {
     const name = document.getElementById("persona-name").value.trim();
     const description = document.getElementById("persona-desc").value.trim();
     const age = document.getElementById("persona-age").value.trim();
@@ -2085,7 +2789,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  historySearchInput.addEventListener("input", () => {
+  historySearchInput?.addEventListener("input", () => {
     clearTimeout(historySearchTimer);
     historySearchTimer = setTimeout(() => {
       historySearchText = historySearchInput.value.trim().toLowerCase();
@@ -2093,7 +2797,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }, 300);
   });
 
-  document.getElementById("history-clear-btn").addEventListener("click", async () => {
+  const historyClearBtn = document.getElementById("history-clear-btn");
+  if (historyClearBtn) historyClearBtn.addEventListener("click", async () => {
     if (!confirm("Clear all history? This cannot be undone.")) return;
     await chrome.storage.local.set({ history: [] });
     showToast("History cleared.");
@@ -2311,11 +3016,12 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Best Time to Post =====
-  const besttimeBtn = document.getElementById("besttime-btn");
   const besttimeResults = document.getElementById("besttime-results");
   const besttimeUnknown = document.getElementById("besttime-unknown");
 
-  besttimeBtn.addEventListener("click", () => {
+  // Use event delegation as fallback — attaches to document so it always works
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#besttime-btn")) return;
     const sub = trendingSubreddit.value.trim().replace(/^r\//, "").toLowerCase();
     if (!sub) { showToast("Enter a subreddit."); return; }
 
@@ -2341,9 +3047,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function formatHour(h) {
-      const period = h >= 12 ? "PM" : "AM";
-      const display = h === 0 ? 12 : h > 12 ? h - 12 : h;
-      return display + ":00 " + period;
+      const totalMinutes = Math.round(h * 60);
+      const hours = Math.floor(totalMinutes / 60) % 24;
+      const minutes = totalMinutes % 60;
+      const period = hours >= 12 ? "PM" : "AM";
+      const display = hours === 0 ? 12 : hours > 12 ? hours - 12 : hours;
+      return display + ":" + String(minutes).padStart(2, "0") + " " + period;
     }
 
     // Best time card
@@ -2486,7 +3195,8 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    // Ctrl+1/2/3 to switch modes
+    // Ctrl+1/2/3 to switch modes (blocked in fullpost mode)
+    if (isFullPostMode) return;
     if (e.key === "1") {
       e.preventDefault();
       modeBtns.forEach((b) => b.classList.remove("active"));

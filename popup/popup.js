@@ -363,72 +363,108 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Sentiment Detection =====
+  // ===== Word-boundary matcher (avoids "cope" matching "scope", etc.) =====
+  function countMatches(text, phrases) {
+    let score = 0;
+    for (const p of phrases) {
+      // Use word boundary regex for single words, includes() for multi-word phrases
+      if (p.includes(" ")) {
+        if (text.includes(p)) score++;
+      } else {
+        if (new RegExp("\\b" + p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(text)) score++;
+      }
+    }
+    return score;
+  }
+
   function detectSentiment(text) {
     const lower = text.toLowerCase();
+    const wordCount = text.split(/\s+/).length;
+
+    // --- Hostile: only clear insults/attacks, NOT common words used in stories ---
     const hostile = [
       "stfu", "shut up", "idiot", "stupid", "dumb", "moron", "trash", "garbage",
-      "clown", "loser", "pathetic", "cringe", "cope", "ratio", "nobody asked",
+      "clown", "loser", "pathetic", "cringe", "nobody asked",
       "brain dead", "braindead", "delusional", "touch grass", "get a life",
       "you're wrong", "youre wrong", "terrible take", "worst take", "bad take",
-      "L take", "shit take", "gtfo", "kys", "go away", "piss off", "fuck off",
-      "are you serious", "are you kidding", "lmao what", "absolute garbage",
-      "waste of time", "worst", "terrible", "awful", "useless", "incompetent",
-      "joke of a", "laughable", "embarrassing", "what a joke",
+      "shit take", "gtfo", "kys", "go away", "piss off", "fuck off",
+      "are you serious", "are you kidding", "absolute garbage",
+      "waste of time", "joke of a", "what a joke",
     ];
+
+    // --- Sarcastic: rhetorical/mocking phrases ---
     const sarcastic = [
-      "wow really", "no way", "oh wow", "oh really", "you dont say",
-      "you don't say", "shocking", "what a surprise", "gee thanks",
-      "thanks captain obvious", "clearly", "obviously", "sure buddy",
+      "wow really", "oh wow", "oh really", "you dont say",
+      "you don't say", "what a surprise", "gee thanks",
+      "thanks captain obvious", "sure buddy",
       "sure thing", "yeah right", "lmao sure", "cope harder", "/s",
       "how is this even", "how is that even", "imagine thinking",
-      "imagine being", "tell me you", "least", "most sane",
+      "imagine being", "tell me you", "most sane",
       "least unhinged", "big brain", "genius move", "totally not",
       "who would have thought", "color me surprised", "slow clap",
-      "oh no anyway", "anyway", "lol ok", "ok buddy", "right right",
-      "bro really", "this guy", "bruh moment",
+      "oh no anyway", "lol ok", "ok buddy",
+      "bro really", "bruh moment",
     ];
+
+    // --- Friendly: positive, supportive, appreciative ---
     const friendly = [
       "thank you", "thanks", "appreciate", "helpful", "love this",
-      "great post", "nice", "awesome", "well said", "good point",
-      "agree", "exactly", "this is it", "spot on", "well done",
-      "congrats", "good luck", "hope this helps", "you're right",
-      "youre right", "wholesome", "solid advice", "this helped",
-      "good idea", "makes sense", "fair point", "true", "facts",
-      "based", "w take", "goated", "king", "legend", "respect",
-      "underrated", "i second this", "same here", "can confirm",
-      "definitely", "for sure", "you should try", "i recommend",
+      "great post", "awesome", "well said", "good point",
+      "well done", "congrats", "good luck", "hope this helps",
+      "you're right", "youre right", "wholesome", "solid advice",
+      "this helped", "good idea", "makes sense", "fair point",
+      "goated", "respect", "underrated", "i second this",
+      "same here", "can confirm", "you should try", "i recommend",
       "check out", "you might like", "pro tip",
+      "glad to hear", "glad you", "happy for you", "glad it worked",
+      "helped me", "it worked", "saved me", "love it",
     ];
+
+    // --- Curious: questions, seeking info ---
     const curious = [
-      "how do", "how does", "how is", "how can", "how are", "how would",
-      "how should", "what is", "what's", "what are", "what do", "what does",
+      "how do", "how does", "how can", "how would",
+      "how should", "what is", "what are", "what do", "what does",
       "why do", "why does", "why is", "why are", "why would", "why not",
       "can you explain", "eli5", "could someone", "anyone know",
       "does anyone", "is there a way", "how come", "wondering", "curious",
       "wait what", "wait really", "hold on", "is this real", "is this true",
-      "can someone", "has anyone", "where do", "where can", "when do",
-      "when does", "what if", "is it possible", "is this even possible",
+      "can someone", "has anyone", "what if", "is it possible",
       "am i the only", "does this mean",
     ];
 
-    let hostileScore = 0, sarcasticScore = 0, friendlyScore = 0, curiousScore = 0;
-    for (const w of hostile) { if (lower.includes(w)) hostileScore++; }
-    for (const w of sarcastic) { if (lower.includes(w)) sarcasticScore++; }
-    for (const w of friendly) { if (lower.includes(w)) friendlyScore++; }
-    for (const w of curious) { if (lower.includes(w)) curiousScore++; }
+    let hostileScore = countMatches(lower, hostile);
+    let sarcasticScore = countMatches(lower, sarcastic);
+    let friendlyScore = countMatches(lower, friendly);
+    let curiousScore = countMatches(lower, curious);
 
-    // Exclamation marks + caps = aggressive
-    if ((text.match(/!/g) || []).length >= 3) hostileScore++;
-    if ((text.match(/[A-Z]{3,}/g) || []).length >= 2) hostileScore++;
+    // --- Contextual boosters ---
+
+    // Exclamation marks + ALL CAPS words = aggressive (but need 3+ to trigger)
+    if ((text.match(/!/g) || []).length >= 4) hostileScore++;
+    if ((text.match(/\b[A-Z]{4,}\b/g) || []).length >= 3) hostileScore++;
+
     // Question marks = curious
-    if ((text.match(/\?/g) || []).length >= 1) curiousScore++;
-    // Rhetorical questions like "how is this even possible" = sarcastic
+    if ((text.match(/\?/g) || []).length >= 2) curiousScore++;
+
+    // Rhetorical questions = sarcastic (not just any question)
     if (/how is this (even|still|a thing)/i.test(text)) sarcasticScore += 2;
-    if (/in \d{4}/i.test(text) && /\?/.test(text)) sarcasticScore++;
-    // Short imperative advice = friendly/helpful
-    if (/^(use |try |just |get |learn |read |check |install |set up )/i.test(lower)) friendlyScore++;
-    // Lol/lmao + ? = sarcastic
     if (/\b(lol|lmao|bruh)\b/.test(lower) && /\?/.test(text)) sarcasticScore++;
+
+    // Short imperative advice = friendly
+    if (/^(use |try |just |get |learn |read |check |install |set up )/i.test(lower)) friendlyScore++;
+
+    // Personal positive experience sharing = friendly (people sharing their story positively)
+    if (/\b(i (did|got|had|went|made|started|finished|completed|graduated))\b/i.test(lower) &&
+        /\b(helped|worked|glad|lucky|happy|great|good|love|enjoy|worth|recommend|appreciate)\b/i.test(lower))
+      friendlyScore += 2;
+
+    // Sharing own experience in support = friendly (not hostile)
+    if (/\b(my experience|in my case|for me|personally|i can say)\b/i.test(lower))
+      friendlyScore++;
+
+    // Longer comments with no hostile words are usually thoughtful, not hostile
+    if (wordCount > 60 && hostileScore <= 1 && friendlyScore > 0)
+      hostileScore = 0;
 
     const max = Math.max(hostileScore, sarcasticScore, friendlyScore, curiousScore);
     let label = "NEUTRAL", cls = "neutral";
@@ -438,57 +474,62 @@ document.addEventListener("DOMContentLoaded", () => {
       else if (friendlyScore === max) { label = "FRIENDLY"; cls = "friendly"; }
       else if (curiousScore === max) { label = "CURIOUS"; cls = "curious"; }
     }
-    return { label, cls, type: detectCommentType(text, lower) };
+    return { label, cls, type: detectCommentType(text, lower, wordCount) };
   }
 
   // ===== Comment Type Detector — tells AI WHAT KIND of comment this is =====
-  function detectCommentType(text, lower) {
+  function detectCommentType(text, lower, wordCount) {
     const types = [];
-    const wordCount = text.split(/\s+/).length;
 
-    // Question — asking something
-    if (/\?/.test(text) && (
+    // Question — asking something (need actual question structure, not just any ?)
+    const questionMarks = (text.match(/\?/g) || []).length;
+    if (questionMarks >= 1 && (
       /^(how|what|why|where|when|who|is |are |do |does |can |could |should |would |has |have |did )/i.test(text.trim()) ||
-      (text.match(/\?/g) || []).length >= 1
+      /\b(anyone know|does anyone|has anyone|can someone|could someone|is there|how do i|how can i)\b/i.test(lower)
     )) types.push("question");
 
     // Advice / recommendation
-    if (/\b(you should|try |use |i recommend|i suggest|pro tip|make sure|dont forget|don't forget|you need to|you gotta|you could|you might want|just do|go with|switch to|look into)\b/i.test(lower))
+    if (/\b(you should|i recommend|i suggest|pro tip|make sure|dont forget|don't forget|you need to|you gotta|you could try|you might want|just do|go with|switch to|look into|i'd suggest|i would suggest|my advice)\b/i.test(lower))
       types.push("advice");
 
-    // Personal story / anecdote
-    if (/\b(i had|i was|happened to me|my experience|i remember|when i was|one time|last year|last month|years ago|i used to|i once|story time|true story|same thing happened|i went through)\b/i.test(lower))
+    // Personal story / anecdote (sharing experience)
+    if (/\b(i (did|had|was|went|got|made|used to|remember|started)|happened to me|my experience|when i was|one time|last year|last month|years ago|i once|story time|true story|same thing happened|i went through|i worked|i studied|i graduated|i finished|i completed)\b/i.test(lower))
       types.push("story");
 
     // Technical / code-related
-    if (/```/.test(text) || /\b(function|const |let |var |import |class |def |return |console\.|print\(|sudo |npm |pip |git |docker |api|endpoint|database|query|bug|error|exception|stack trace|debug)\b/i.test(lower))
+    if (/```/.test(text) || /\b(function |const |let |var |import |class |def |return |console\.|print\(|sudo |npm |pip |git |docker |api |endpoint|database|query|stack trace|debug)\b/i.test(lower))
       types.push("technical");
 
     // Joke / humor
-    if (/\b(lmao|lol|rofl|dead|im dead|i'm dead|💀|😂|haha|bruh|bro what|sent me|crying|wheeze)\b/i.test(lower) ||
-      /\b(plot twist|the real|the real .+ is|inb4|breaking news)\b/i.test(lower))
+    if ((/\b(lmao|lol|rofl|im dead|i'm dead|haha|bro what|sent me|wheeze)\b/i.test(lower) ||
+      /\b(plot twist|the real .+ is|inb4|breaking news)\b/i.test(lower)) &&
+      wordCount < 60)
       types.push("joke");
 
     // Rant / venting
-    if (wordCount > 50 && (
+    if (wordCount > 40 && (
       /\b(sick of|tired of|fed up|i hate|i cant stand|drives me crazy|so frustrating|rant|vent|why the hell|why tf|pisses me off|infuriating|unacceptable|ridiculous)\b/i.test(lower) ||
-      (text.match(/!/g) || []).length >= 3
+      (text.match(/!/g) || []).length >= 4
     )) types.push("rant");
 
-    // Agreement / support
-    if (/\b(this\b|exactly|agreed|facts|based|real|fr fr|no cap|100%|preach|say it louder|underrated comment|this is the way|couldn't agree more|on point|spot on|nailed it|right on|same|so true)\b/i.test(lower))
+    // Agreement / support (explicit + implicit via supportive experience sharing)
+    if (/\b(exactly|agreed|facts|fr fr|no cap|100%|preach|say it louder|underrated comment|this is the way|couldn't agree more|on point|spot on|nailed it|right on|so true|i agree|totally agree)\b/i.test(lower))
+      types.push("agreement");
+    // Implicit agreement: sharing a supporting personal experience
+    if (types.includes("story") && !types.includes("agreement") &&
+        /\b(helped|worked|glad|lucky|happy|great|worth|love|enjoy|recommend|appreciate|positive|success|it worked out|no regrets)\b/i.test(lower))
       types.push("agreement");
 
     // Disagreement / pushback
-    if (/\b(nah|wrong|disagree|hard disagree|not really|not true|actually no|thats not|that's not|false|bad take|L take|counterpoint|on the other hand|i dont think|i don't think|you're missing|youre missing)\b/i.test(lower))
+    if (/\b(nah|disagree|hard disagree|not really|not true|actually no|thats not|that's not|bad take|counterpoint|on the other hand|i dont think|i don't think|you're missing|youre missing|i disagree)\b/i.test(lower))
       types.push("disagreement");
 
     // Correction / fact-check
-    if (/\b(actually|well actually|correction|fyi|for your info|fun fact|technically|to be fair|tbf|slight correction|not quite|close but|source:|sources:)\b/i.test(lower))
+    if (/\b(well actually|correction|fyi|for your info|fun fact|technically|slight correction|not quite|close but|source:|sources:)\b/i.test(lower))
       types.push("correction");
 
-    // Short reaction (under 15 words, no real substance)
-    if (wordCount <= 15 && types.length === 0)
+    // Short reaction (under 12 words, no real substance)
+    if (wordCount <= 12 && types.length === 0)
       types.push("reaction");
 
     // Long detailed comment

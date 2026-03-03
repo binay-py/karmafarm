@@ -292,9 +292,16 @@
         }
       });
   } else {
-    const commentEls = document.querySelectorAll(
+    const rawCommentEls = document.querySelectorAll(
       "shreddit-comment, [data-testid='comment'], [id^='t1_'], div[thingid^='t1_'], [data-comment-id]"
     );
+    // Filter out elements nested inside another matched element to avoid duplicates
+    const commentEls = [...rawCommentEls].filter((el) => {
+      for (const other of rawCommentEls) {
+        if (other !== el && other.contains(el)) return false;
+      }
+      return true;
+    });
     commentEls.forEach((el) => {
       if (allComments.length >= 80) return;
       const author =

@@ -120,6 +120,8 @@ document.addEventListener("DOMContentLoaded", () => {
       // Show/hide lock badges
       if (personaLock) personaLock.style.display = isPremium ? "none" : "inline";
       if (bulkLock) bulkLock.style.display = isPremium ? "none" : "inline";
+      const flavorPromoteLock = document.getElementById("flavor-promote-lock");
+      if (flavorPromoteLock) flavorPromoteLock.style.display = isPremium ? "none" : "inline";
 
       // Update generation counter
       updateGenCounter();
@@ -797,6 +799,15 @@ document.addEventListener("DOMContentLoaded", () => {
     activeIntentApplied = intent;
     showIntentBanner(intent);
 
+    // Phase 4: honour intent.flavor (defaults to "context")
+    if (intent.flavor === "promote") {
+      const promoteRadio = document.querySelector('input[name="flavor"][value="promote"]');
+      if (promoteRadio) {
+        promoteRadio.checked = true;
+        setFlavor("promote");
+      }
+    }
+
     // Switch to Generate tab
     const generateTabBtn = document.querySelector('.tab-btn[data-tab="generate"]');
     generateTabBtn?.click();
@@ -832,6 +843,151 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   document.getElementById("intent-banner-close")?.addEventListener("click", intentBannerClear);
+
+  // ===== Phase 4: Flavor (context | promote) state + promote UI =====
+  let currentFlavor = "context";
+  let currentPromoStyle = "subtle";
+  let activeProject = null;
+  let activeRules = null;
+  let rulesFetchedForSub = "";
+
+  const promoteBlock = document.getElementById("promote-block");
+  const promoteProjectPreview = document.getElementById("promote-project-preview");
+  const promoteRulesEl = document.getElementById("promote-rules");
+  const flavorRadios = document.querySelectorAll('input[name="flavor"]');
+  const promoStyleBtns = document.querySelectorAll(".promo-style-btn");
+  const flavorPromoteLock = document.getElementById("flavor-promote-lock");
+
+  async function loadActiveProject() {
+    const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get(["projects", "activeProjectId"]);
+    activeProject = activeProjectId ? projects[activeProjectId] : null;
+    renderProjectPreview();
+  }
+
+  function renderProjectPreview() {
+    if (!promoteProjectPreview) return;
+    if (!activeProject || !activeProject.pitch) {
+      promoteProjectPreview.innerHTML = `<span class="preview-empty">No project set. Open Settings to define what you're promoting.</span>`;
+      return;
+    }
+    const url = activeProject.url ? ` · <a href="${activeProject.url}" target="_blank" rel="noopener">${activeProject.url}</a>` : "";
+    promoteProjectPreview.innerHTML = `
+      <div><span class="preview-name">${escapeHtml(activeProject.name || "Untitled")}</span>${url}</div>
+      <div>${escapeHtml(activeProject.pitch)}</div>
+    `;
+  }
+
+  function escapeHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  }
+
+  async function refreshRulesIfNeeded() {
+    const sub = (subredditInput.value || "").trim().replace(/^r\//, "");
+    if (!sub) {
+      activeRules = null;
+      renderRules();
+      return;
+    }
+    if (sub === rulesFetchedForSub && activeRules) {
+      renderRules();
+      return;
+    }
+    rulesFetchedForSub = sub;
+    promoteRulesEl.innerHTML = `<span class="promote-rules-empty">Loading rules for r/${escapeHtml(sub)}…</span>`;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "getSubredditRules", subreddit: sub });
+      if (res?.success) {
+        activeRules = res.rules;
+      } else {
+        activeRules = [];
+      }
+    } catch (_) {
+      activeRules = [];
+    }
+    renderRules();
+  }
+
+  function renderRules() {
+    if (!promoteRulesEl) return;
+    if (!activeRules || activeRules.length === 0) {
+      promoteRulesEl.innerHTML = `<span class="promote-rules-empty">No rules loaded for this subreddit.</span>`;
+      return;
+    }
+    promoteRulesEl.innerHTML = "";
+    activeRules.slice(0, 8).forEach((r) => {
+      const chip = document.createElement("span");
+      chip.className = "promote-rule-chip" + (r.forbidsPromotion ? " forbids-promo" : "");
+      chip.textContent = (r.forbidsPromotion ? "⚠ " : "") + (r.shortName || "Rule");
+      if (r.description) chip.title = r.description;
+      promoteRulesEl.appendChild(chip);
+    });
+  }
+
+  function rulesForbidPromotion() {
+    return Array.isArray(activeRules) && activeRules.some((r) => r.forbidsPromotion);
+  }
+
+  function applyFlavorVisibility() {
+    if (!promoteBlock) return;
+    promoteBlock.style.display = currentFlavor === "promote" ? "block" : "none";
+    if (currentFlavor === "promote") {
+      loadActiveProject();
+      refreshRulesIfNeeded();
+    }
+  }
+
+  async function setFlavor(value) {
+    // PRO gate
+    if (value === "promote") {
+      const status = await chrome.runtime.sendMessage({ type: "getPremiumStatus" }).catch(() => null);
+      if (status && status.isPremium === false) {
+        showUpgradeModal?.();
+        // Revert radio selection
+        const ctxRadio = document.querySelector('input[name="flavor"][value="context"]');
+        if (ctxRadio) ctxRadio.checked = true;
+        return;
+      }
+    }
+    currentFlavor = value;
+    applyFlavorVisibility();
+  }
+
+  flavorRadios.forEach((r) => {
+    r.addEventListener("change", () => { if (r.checked) setFlavor(r.value); });
+  });
+
+  promoStyleBtns.forEach((b) => {
+    b.addEventListener("click", () => {
+      promoStyleBtns.forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      currentPromoStyle = b.dataset.style;
+    });
+  });
+
+  // When subreddit changes, refresh rules if we're in promote mode
+  subredditInput?.addEventListener("change", () => {
+    if (currentFlavor === "promote") refreshRulesIfNeeded();
+  });
+
+  // Soft-block check before generating
+  async function checkPromoSoftBlock() {
+    if (currentFlavor !== "promote") return true;
+    if (currentPromoStyle === "direct" && rulesForbidPromotion()) {
+      const ok = confirm(
+        `r/${rulesFetchedForSub} has rules against self-promotion.\n\nSwitch to Subtle or Story to stay safe, or click OK to override (risk of removal/ban).`
+      );
+      return ok;
+    }
+    return true;
+  }
+
+  // Expose for caller in handleGenerate path
+  window.__kfGetActiveFlavor = () => ({
+    flavor: currentFlavor,
+    promoStyle: currentPromoStyle,
+    projectId: activeProject?.id || "",
+  });
+  window.__kfPromoSoftBlock = checkPromoSoftBlock;
 
   // ===== Phase 3: stage a pending submission so the in-page observer can
   // upgrade the matching history entry to "posted" once Reddit renders the
@@ -1296,6 +1452,11 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!subreddit) { showError("Please enter a subreddit."); return; }
     if (!topic) { showError("Please enter a topic or context."); return; }
 
+    // Phase 4: soft-block + flavor params
+    const okPromo = await (window.__kfPromoSoftBlock?.() ?? Promise.resolve(true));
+    if (!okPromo) return;
+    const flavorState = window.__kfGetActiveFlavor?.() || { flavor: "context" };
+
     // Inject available flairs for fullpost mode — live scrape from page
     if (currentMode === "fullpost") {
       let flairs = lastPageData?.availableFlairs || [];
@@ -1443,10 +1604,13 @@ document.addEventListener("DOMContentLoaded", () => {
         tone,
         personaId: personaId || undefined,
         reaction: reaction || undefined,
+        flavor: flavorState.flavor,
+        promoStyle: flavorState.flavor === "promote" ? flavorState.promoStyle : undefined,
+        projectId: flavorState.flavor === "promote" ? flavorState.projectId : undefined,
       });
 
       if (response.error) {
-        if (response.limitReached) {
+        if (response.limitReached || response.proRequired) {
           showUpgradeModal();
         }
         showError(response.error);

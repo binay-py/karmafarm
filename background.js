@@ -33,6 +33,7 @@ const MESSAGE_HANDLERS = {
   setPostReminder: handleSetPostReminder,
   openPopupWithIntent: handleOpenPopupWithIntent,
   completeSubmission: handleCompleteSubmission,
+  getSubredditRules: handleGetSubredditRules,
 };
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -83,6 +84,48 @@ function clearActionBadge() {
   try { chrome.action.setBadgeText({ text: "" }); } catch (_) {}
 }
 
+// ===== Subreddit Rules Fetch + Cache (Phase 4) =====
+// Reddit exposes per-sub rules at /r/<sub>/about/rules.json — public, no auth.
+// Cache for 24h in chrome.storage.local under subRulesCache[sub.toLowerCase()].
+const RULES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const SELF_PROMO_HEURISTIC = /(self[\s-]?promot|advertis|advertising|spam|9\s*:\s*1|9\s*-\s*1)/i;
+
+async function handleGetSubredditRules({ subreddit, force }) {
+  try {
+    const sub = (subreddit || "").replace(/^r\//, "").toLowerCase();
+    if (!sub) return { success: false, error: "missing subreddit" };
+
+    const { subRulesCache = {} } = await chrome.storage.local.get("subRulesCache");
+    const cached = subRulesCache[sub];
+    if (!force && cached && Date.now() - cached.fetchedAt < RULES_CACHE_TTL_MS) {
+      return { success: true, rules: cached.rules, cached: true };
+    }
+
+    const url = `https://www.reddit.com/r/${encodeURIComponent(sub)}/about/rules.json`;
+    const res = await fetch(url, { credentials: "omit" });
+    if (!res.ok) return { success: false, error: "HTTP " + res.status };
+    const json = await res.json();
+
+    const rawRules = Array.isArray(json.rules) ? json.rules : [];
+    const rules = rawRules.map((r) => ({
+      shortName: r.short_name || r.shortName || "",
+      description: r.description || r.violation_reason || "",
+      kind: r.kind || "",
+      priority: r.priority,
+      forbidsPromotion: SELF_PROMO_HEURISTIC.test(
+        (r.short_name || "") + " " + (r.description || "") + " " + (r.violation_reason || "")
+      ),
+    }));
+
+    subRulesCache[sub] = { rules, fetchedAt: Date.now() };
+    await chrome.storage.local.set({ subRulesCache });
+
+    return { success: true, rules, cached: false };
+  } catch (err) {
+    return { success: false, error: String(err) };
+  }
+}
+
 // ===== Complete Submission (Phase 3) =====
 // Called by triggers.js when a freshly-rendered comment by the logged-in user
 // is detected on a Reddit page. Match it to the pendingSubmission staged by
@@ -130,7 +173,7 @@ async function handleCompleteSubmission({ result }) {
 }
 
 // ===== Generate Handler (extended with tone/persona/reaction/refinement) =====
-async function handleGenerate({ subreddit, topic, mode, tone, personaId, reaction }) {
+async function handleGenerate({ subreddit, topic, mode, tone, personaId, reaction, flavor, promoStyle, projectId }) {
   try {
     const { apiKey, model, apiUrl, apiProvider } = await getSettings();
     const isLocal = apiProvider === "ollama" || apiProvider === "lmstudio";
@@ -151,6 +194,14 @@ async function handleGenerate({ subreddit, topic, mode, tone, personaId, reactio
       };
     }
 
+    // PRO-gate Promote-my-thing flavor
+    if (flavor === "promote" && !premium.isPremium) {
+      return {
+        error: "Promote-my-thing is a Premium feature. Upgrade to use it.",
+        proRequired: true,
+      };
+    }
+
     // Load persona if selected
     let persona = null;
     if (personaId) {
@@ -158,7 +209,22 @@ async function handleGenerate({ subreddit, topic, mode, tone, personaId, reactio
       persona = personas.find((p) => p.id === personaId) || null;
     }
 
-    let prompt = buildPrompt(subreddit, topic, mode, tone, persona, reaction);
+    // Load project + rules for promote flavor
+    let project = null;
+    let rules = null;
+    if (flavor === "promote") {
+      const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get(["projects", "activeProjectId"]);
+      project = projectId ? projects[projectId] : (activeProjectId ? projects[activeProjectId] : null);
+      if (!project || !project.pitch) {
+        return { error: "No project configured. Set up Your Project in Settings first." };
+      }
+      const rulesRes = await handleGetSubredditRules({ subreddit });
+      if (rulesRes.success) rules = rulesRes.rules;
+    }
+
+    let prompt = flavor === "promote"
+      ? buildPromotePrompt(subreddit, topic, mode, tone, persona, project, promoStyle, rules)
+      : buildPrompt(subreddit, topic, mode, tone, persona, reaction);
 
     // Dual AI: Get strategy from Gemini first, inject into prompt
     const dualAi = await getDualAiSettings();
@@ -381,6 +447,60 @@ const HUMAN_VOICE_RULES = [
   "- Match the specific subreddit's culture and inside jokes",
   "- NO bullet points, numbered lists, or structured formatting in the actual output text",
 ].join("\n");
+
+// ===== Promote prompt (Phase 4) =====
+// Wraps the normal generation flow with a project pitch + subreddit-rules
+// constraints + chosen style. The styles are mapped to concrete writing
+// directives; the rules text is included verbatim with a hard instruction
+// that they override the promotional intent if they conflict.
+const PROMO_STYLE_GUIDES = {
+  subtle:
+    "STYLE: Subtle. Lead with the problem or a personal observation. Mention your project ONCE, casually, near the middle or end. Never start with the product name. The post should still be useful if the reader skips your product mention entirely.",
+  story:
+    "STYLE: Story. Personal narrative — what you were trying to do, what you tried, what worked. The project is the OUTCOME of the story, not the subject. Avoid feature lists. Speak in first person.",
+  direct:
+    "STYLE: Direct. Clearly self-promotional but value-led. State who it's for, what problem it solves, the unique angle. No fluff, no fake-humble framing. Respect any subreddit rules around format and disclosure.",
+  question:
+    "STYLE: Question. Genuinely ask the community something you actually want to know. Naturally reference what you're building as context for the question. The question must be answerable independent of your product.",
+};
+
+function buildPromotePrompt(subreddit, topic, mode, tone, persona, project, promoStyle, rules) {
+  const sub = (subreddit || "").replace(/^r\//, "");
+  const base = buildPrompt(subreddit, topic, mode, tone, persona, "");
+  const styleGuide = PROMO_STYLE_GUIDES[promoStyle] || PROMO_STYLE_GUIDES.subtle;
+
+  const projectBlock = [
+    "=== YOUR PROJECT (this is what you're promoting) ===",
+    `Name: ${project.name || "(unnamed)"}`,
+    project.url ? `URL: ${project.url}` : "",
+    `Pitch: ${project.pitch}`,
+    project.audience ? `Target audience: ${project.audience}` : "",
+    (project.doList && project.doList.length) ? "Always do:\n  - " + project.doList.join("\n  - ") : "",
+    (project.dontList && project.dontList.length) ? "Never do:\n  - " + project.dontList.join("\n  - ") : "",
+    "=== END YOUR PROJECT ===",
+  ].filter(Boolean).join("\n");
+
+  const rulesBlock = rules && rules.length
+    ? [
+        `=== r/${sub} RULES (these override your promotional intent) ===`,
+        ...rules.slice(0, 12).map((r, i) => {
+          const flag = r.forbidsPromotion ? " [⚠ promotion-related]" : "";
+          const body = (r.description || "").slice(0, 400);
+          return `${i + 1}. ${r.shortName || "Rule " + (i + 1)}${flag}\n   ${body}`;
+        }),
+        "=== END RULES ===",
+        "HARD CONSTRAINT: If any rule above conflicts with promoting the project, the rule wins. Soften, omit, or refuse the promotional element — never violate a rule.",
+      ].join("\n")
+    : "";
+
+  return [
+    projectBlock,
+    rulesBlock,
+    styleGuide,
+    "",
+    base,
+  ].filter(Boolean).join("\n\n");
+}
 
 function buildPrompt(subreddit, topic, mode, tone, persona, reaction) {
   const sub = subreddit.replace(/^r\//, "");

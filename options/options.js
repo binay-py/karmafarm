@@ -205,4 +205,62 @@ document.addEventListener("DOMContentLoaded", () => {
       licenseStatusEl.className = "status";
     }, 3000);
   }
+
+  // ===== Your Project (Phase 4 — Promote-my-thing input) =====
+  const projectName = document.getElementById("project-name");
+  const projectUrl = document.getElementById("project-url");
+  const projectPitch = document.getElementById("project-pitch");
+  const projectAudience = document.getElementById("project-audience");
+  const projectDo = document.getElementById("project-do");
+  const projectDont = document.getElementById("project-dont");
+  const saveProjectBtn = document.getElementById("save-project-btn");
+  const projectStatusEl = document.getElementById("project-status");
+
+  function splitLines(s) {
+    return (s || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  }
+  function joinLines(arr) { return (arr || []).join("\n"); }
+
+  async function loadProject() {
+    const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get(["projects", "activeProjectId"]);
+    const project = activeProjectId ? projects[activeProjectId] : null;
+    if (!project) return;
+    projectName.value = project.name || "";
+    projectUrl.value = project.url || "";
+    projectPitch.value = project.pitch || "";
+    projectAudience.value = project.audience || "";
+    projectDo.value = joinLines(project.doList);
+    projectDont.value = joinLines(project.dontList);
+  }
+  loadProject();
+
+  function showProjectStatus(msg, type) {
+    projectStatusEl.textContent = msg;
+    projectStatusEl.className = "status " + type;
+    setTimeout(() => { projectStatusEl.className = "status"; }, 3000);
+  }
+
+  saveProjectBtn?.addEventListener("click", async () => {
+    const pitch = projectPitch.value.trim();
+    if (!pitch) {
+      showProjectStatus("Pitch is required.", "error");
+      return;
+    }
+    const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get(["projects", "activeProjectId"]);
+    const id = activeProjectId || ("proj_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+    const project = {
+      id,
+      name: projectName.value.trim(),
+      url: projectUrl.value.trim(),
+      pitch,
+      audience: projectAudience.value.trim(),
+      doList: splitLines(projectDo.value),
+      dontList: splitLines(projectDont.value),
+      createdAt: projects[id]?.createdAt || Date.now(),
+      updatedAt: Date.now(),
+    };
+    projects[id] = project;
+    await chrome.storage.local.set({ projects, activeProjectId: id });
+    showProjectStatus("Project saved.", "success");
+  });
 });

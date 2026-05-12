@@ -109,6 +109,39 @@
     </div>
     <button id="activate-btn" class="primary-btn activate-btn">Activate License</button>
     <div id="license-status" class="status"></div>
+
+    <!-- Your Project (used by Promote-my-thing mode) -->
+    <hr class="divider">
+    <h2 class="section-title">Your Project</h2>
+    <p class="hint" style="margin-bottom:16px;">
+      Define what you're promoting once — Promote-my-thing generations will pull from this. Optional: skip the whole section if you only use With-Context mode.
+    </p>
+    <div class="form-group">
+      <label for="project-name">Project name</label>
+      <input type="text" id="project-name" placeholder="e.g. Brainerr">
+    </div>
+    <div class="form-group">
+      <label for="project-url">URL</label>
+      <input type="text" id="project-url" placeholder="https://brainerr.com">
+    </div>
+    <div class="form-group">
+      <label for="project-pitch">One-line pitch <span style="color:var(--red,#ef4444);">*</span></label>
+      <textarea id="project-pitch" rows="2" placeholder="The biggest collection of weekly indie product launches"></textarea>
+    </div>
+    <div class="form-group">
+      <label for="project-audience">Target audience</label>
+      <input type="text" id="project-audience" placeholder="indie hackers, solo founders, devs">
+    </div>
+    <div class="form-group">
+      <label for="project-do">Always do (one per line)</label>
+      <textarea id="project-do" rows="3" placeholder="mention the free tier&#10;link to landing page"></textarea>
+    </div>
+    <div class="form-group">
+      <label for="project-dont">Never do (one per line)</label>
+      <textarea id="project-dont" rows="3" placeholder="don't compare to competitors by name&#10;don't be pushy"></textarea>
+    </div>
+    <button id="save-project-btn" class="primary-btn">Save Project</button>
+    <div id="project-status" class="status"></div>
   </div>
 
   <script src="options.js"></script>

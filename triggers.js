@@ -50,6 +50,70 @@
         right: 24px;
         z-index: 2147483000;
       }
+
+      /* Split-button: main + chevron */
+      .kf-split {
+        display: inline-flex;
+        align-items: stretch;
+        margin: 0 8px;
+        vertical-align: middle;
+      }
+      .kf-split .kf-trigger {
+        margin: 0;
+        border-radius: 999px 0 0 999px;
+        padding-right: 12px;
+      }
+      .kf-split .kf-chevron {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 10px;
+        margin: 0;
+        background: linear-gradient(135deg, #ff4500, #ff6b35);
+        color: #fff;
+        border: none;
+        border-left: 1px solid rgba(255,255,255,0.25);
+        border-radius: 0 999px 999px 0;
+        cursor: pointer;
+        font-size: 11px;
+        font-weight: 800;
+        box-shadow: 0 2px 8px rgba(255,69,0,0.3);
+        transition: filter 0.15s;
+      }
+      .kf-split .kf-chevron:hover { filter: brightness(1.08); }
+
+      .kf-menu {
+        position: absolute;
+        background: #ffffff;
+        color: #0f172a;
+        border-radius: 10px;
+        box-shadow: 0 12px 32px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.08);
+        padding: 6px;
+        z-index: 2147483600;
+        min-width: 220px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      }
+      .kf-menu-item {
+        display: block;
+        width: 100%;
+        padding: 9px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        text-align: left;
+        border: none;
+        background: transparent;
+        color: inherit;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+      .kf-menu-item:hover { background: rgba(255,69,0,0.08); color: #ff4500; }
+      .kf-menu-item-sub {
+        display: block;
+        font-size: 10.5px;
+        font-weight: 500;
+        color: #64748b;
+        margin-top: 2px;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -229,6 +293,74 @@
     return btn;
   }
 
+  // Split-button: main action + chevron menu (With context / Promote my thing)
+  // The default click action is `onContext`; the chevron menu surfaces both.
+  function makeSplitTrigger(label, onContext, onPromote) {
+    const wrap = document.createElement("span");
+    wrap.className = "kf-split";
+    wrap.setAttribute(KF_ATTR, "1");
+
+    const main = makeTrigger(label, onContext);
+    wrap.appendChild(main);
+
+    const chevron = document.createElement("button");
+    chevron.type = "button";
+    chevron.className = "kf-chevron";
+    chevron.setAttribute("aria-label", "More options");
+    chevron.textContent = "▾";
+
+    let openMenu = null;
+    function closeMenu() {
+      if (openMenu) { openMenu.remove(); openMenu = null; }
+      document.removeEventListener("click", closeMenuOnOutside, true);
+      document.removeEventListener("keydown", closeMenuOnEscape);
+    }
+    function closeMenuOnOutside(e) {
+      if (openMenu && !openMenu.contains(e.target) && !chevron.contains(e.target)) closeMenu();
+    }
+    function closeMenuOnEscape(e) {
+      if (e.key === "Escape") closeMenu();
+    }
+
+    chevron.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (openMenu) { closeMenu(); return; }
+
+      const rect = chevron.getBoundingClientRect();
+      const menu = document.createElement("div");
+      menu.className = "kf-menu";
+      menu.style.left = Math.max(8, rect.right - 220) + "px";
+      menu.style.top = (rect.bottom + 6) + "px";
+
+      const mkItem = (text, sub, fn) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "kf-menu-item";
+        b.innerHTML = `${text}<span class="kf-menu-item-sub">${sub}</span>`;
+        b.addEventListener("click", async (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeMenu();
+          await fn();
+        });
+        return b;
+      };
+      menu.appendChild(mkItem("With context", "Use the current page as context.", onContext));
+      menu.appendChild(mkItem("Promote my thing", "Use your project + subreddit rules.", onPromote));
+
+      document.body.appendChild(menu);
+      openMenu = menu;
+      setTimeout(() => {
+        document.addEventListener("click", closeMenuOnOutside, true);
+        document.addEventListener("keydown", closeMenuOnEscape);
+      }, 0);
+    });
+
+    wrap.appendChild(chevron);
+    return wrap;
+  }
+
   // ---------- injection: submit page ----------
   function findSubmitAnchor() {
     // Prefer Reddit's Post / Submit button row
@@ -250,27 +382,25 @@
     const ctx = getPageContext();
     if (!ctx.isSubmit) return;
 
+    const baseIntent = () => ({
+      mode: "post",
+      subreddit: ctx.subreddit,
+      postTitle: readSubmitTitle(),
+      postBody: readSubmitBody(),
+    });
+
     const anchor = findSubmitAnchor();
     if (!anchor) {
-      // Fallback: floating button
-      ensureFloatingTrigger("Post via KarmaFarm", () => fireIntent({
-        mode: "post",
-        flavor: "context",
-        subreddit: ctx.subreddit,
-        postTitle: readSubmitTitle(),
-        postBody: readSubmitBody(),
-      }));
+      ensureFloatingTrigger("Post via KarmaFarm", () => fireIntent({ ...baseIntent(), flavor: "context" }));
       return;
     }
     if (anchor.querySelector(`[${KF_ATTR}]`)) return;
 
-    const trigger = makeTrigger("Post via KarmaFarm", () => fireIntent({
-      mode: "post",
-      flavor: "context",
-      subreddit: ctx.subreddit,
-      postTitle: readSubmitTitle(),
-      postBody: readSubmitBody(),
-    }));
+    const trigger = makeSplitTrigger(
+      "Post via KarmaFarm",
+      () => fireIntent({ ...baseIntent(), flavor: "context" }),
+      () => fireIntent({ ...baseIntent(), flavor: "promote" }),
+    );
     anchor.insertBefore(trigger, anchor.firstChild);
   }
 
@@ -310,18 +440,23 @@
     const anchor = findCommentAnchor();
     if (!anchor) return;
     if (anchor.querySelector(`[${KF_ATTR}][data-kf-role="comment"]`)) return;
+    if (document.querySelector(`[${KF_ATTR}][data-kf-role="comment"]`)) return;
 
-    const trigger = makeTrigger("Comment via KarmaFarm", () => fireIntent({
+    const baseIntent = () => ({
       mode: "comment",
-      flavor: "context",
       subreddit: ctx.subreddit,
       postTitle: readPostTitle(),
       postBody: readPostBody(),
-    }));
+    });
+
+    const trigger = makeSplitTrigger(
+      "Comment via KarmaFarm",
+      () => fireIntent({ ...baseIntent(), flavor: "context" }),
+      () => fireIntent({ ...baseIntent(), flavor: "promote" }),
+    );
     trigger.setAttribute("data-kf-role", "comment");
     trigger.style.margin = "8px 0";
-    trigger.style.display = "flex";
-    trigger.style.width = "fit-content";
+    trigger.style.display = "inline-flex";
     anchor.insertAdjacentElement("afterend", trigger);
   }
 
@@ -403,13 +538,17 @@
     const redditId = readCommentNodeId(parentComment);
 
     const ctx = getPageContext();
-    const trigger = makeTrigger("Reply via KarmaFarm", () => fireIntent({
+    const baseIntent = () => ({
       mode: "reply",
-      flavor: "context",
       subreddit: ctx.subreddit,
       postTitle: readPostTitle(),
       parentComment: { author, text, redditId },
-    }));
+    });
+    const trigger = makeSplitTrigger(
+      "Reply via KarmaFarm",
+      () => fireIntent({ ...baseIntent(), flavor: "context" }),
+      () => fireIntent({ ...baseIntent(), flavor: "promote" }),
+    );
     trigger.setAttribute("data-kf-role", "reply");
     trigger.style.margin = "4px 0";
 

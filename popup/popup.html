@@ -104,6 +104,32 @@
         <span class="pro-lock-badge" id="bulk-lock" style="display:none;">PRO</span>
         <span class="hint" id="bulk-hint" style="display:none;">comma-separated</span>
       </label>
+
+      <!-- Flavor toggle (Phase 4) -->
+      <div class="flavor-row">
+        <span class="flavor-label">Style:</span>
+        <label class="flavor-opt">
+          <input type="radio" name="flavor" value="context" checked>
+          <span>With context</span>
+        </label>
+        <label class="flavor-opt">
+          <input type="radio" name="flavor" value="promote">
+          <span>Promote my thing</span>
+          <span class="pro-lock-badge" id="flavor-promote-lock" style="display:none;">PRO</span>
+        </label>
+      </div>
+
+      <!-- Promote-mode block (Phase 4) — shown only when flavor=promote -->
+      <div id="promote-block" class="promote-block" style="display:none;">
+        <div id="promote-project-preview" class="promote-project-preview"></div>
+        <div class="promote-style-picker">
+          <button type="button" class="promo-style-btn active" data-style="subtle">Subtle</button>
+          <button type="button" class="promo-style-btn" data-style="story">Story</button>
+          <button type="button" class="promo-style-btn" data-style="direct">Direct</button>
+          <button type="button" class="promo-style-btn" data-style="question">Question</button>
+        </div>
+        <div id="promote-rules" class="promote-rules"></div>
+      </div>
     </div>
 
     <!-- Quick Reactions (comment mode only) -->

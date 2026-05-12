@@ -833,6 +833,44 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("intent-banner-close")?.addEventListener("click", intentBannerClear);
 
+  // ===== Phase 3: stage a pending submission so the in-page observer can
+  // upgrade the matching history entry to "posted" once Reddit renders the
+  // new comment under our user. =====
+  async function stagePendingSubmission({ generatedContent, mode, subreddit, intentId, parentRedditId }) {
+    const submissionId = (crypto.randomUUID && crypto.randomUUID()) ||
+      (Date.now() + "_" + Math.random().toString(36).slice(2, 10));
+
+    // Append a draft entry to history so the user sees the in-flight item.
+    const { history = [] } = await chrome.storage.local.get("history");
+    const entry = {
+      id: submissionId,
+      text: (generatedContent || "").slice(0, 500),
+      generatedContent: generatedContent || "",
+      mode,
+      subreddit: (subreddit || "").replace(/^r\//, ""),
+      tone: toneSelect?.value || "default",
+      date: new Date().toISOString(),
+      status: "draft",
+      source: intentId ? "trigger" : "popup",
+      intentId: intentId || null,
+      parentRedditId: parentRedditId || null,
+      upvotes: null,
+    };
+    history.unshift(entry);
+    if (history.length > 500) history.length = 500;
+    await chrome.storage.local.set({ history });
+
+    await chrome.storage.session.set({
+      pendingSubmission: {
+        submissionId,
+        expectedSubreddit: entry.subreddit,
+        expectedMode: mode,
+        stagedAt: Date.now(),
+      },
+    });
+    return submissionId;
+  }
+
   (async () => {
     try {
       const { activeIntent } = await chrome.storage.session.get("activeIntent");
@@ -2265,6 +2303,15 @@ document.addEventListener("DOMContentLoaded", () => {
       if (result?.success) {
         btn.textContent = "Sent!";
         showToast("Auto-replying on Reddit...");
+        // Stage tracking — the in-page observer will complete this when Reddit
+        // renders the new comment with our user as author.
+        await stagePendingSubmission({
+          generatedContent: text,
+          mode: "reply",
+          subreddit: (lastPageData?.subreddit || "").replace(/^r\//, ""),
+          intentId: activeIntentApplied?.intentId,
+          parentRedditId: selectedComment?.redditId || "",
+        });
         // Start cooldown
         lastReplyTime = Date.now();
         sessionReplyCount++;
@@ -2998,10 +3045,20 @@ document.addEventListener("DOMContentLoaded", () => {
       const badge = document.createElement("span");
       badge.className = "card-badge";
       badge.textContent = h.mode + (h.subreddit ? " · r/" + h.subreddit : "");
+      meta.appendChild(badge);
+
+      if (h.status) {
+        const statusChip = document.createElement("span");
+        statusChip.className = "card-status status-" + h.status;
+        statusChip.textContent = h.status === "posted" ? "Posted" :
+                                 h.status === "draft"  ? "Draft" :
+                                 h.status === "removed" ? "Removed" : h.status;
+        meta.appendChild(statusChip);
+      }
+
       const dateEl = document.createElement("span");
       dateEl.className = "card-date";
       dateEl.textContent = new Date(h.date).toLocaleDateString();
-      meta.appendChild(badge);
       meta.appendChild(dateEl);
 
       const textEl = document.createElement("div");
@@ -3026,6 +3083,17 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       upvoteInput.addEventListener("click", (e) => e.stopPropagation());
       cardActions.appendChild(upvoteInput);
+
+      if (h.permalink) {
+        const link = document.createElement("a");
+        link.className = "card-link";
+        link.href = h.permalink;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "View on Reddit ↗";
+        link.addEventListener("click", (e) => e.stopPropagation());
+        cardActions.appendChild(link);
+      }
 
       card.appendChild(meta);
       card.appendChild(textEl);

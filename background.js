@@ -32,6 +32,7 @@ const MESSAGE_HANDLERS = {
   validateLicense: handleValidateLicense,
   setPostReminder: handleSetPostReminder,
   openPopupWithIntent: handleOpenPopupWithIntent,
+  completeSubmission: handleCompleteSubmission,
 };
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -80,6 +81,52 @@ function setActionBadge(text) {
 
 function clearActionBadge() {
   try { chrome.action.setBadgeText({ text: "" }); } catch (_) {}
+}
+
+// ===== Complete Submission (Phase 3) =====
+// Called by triggers.js when a freshly-rendered comment by the logged-in user
+// is detected on a Reddit page. Match it to the pendingSubmission staged by
+// the popup right before write-back, and upgrade the corresponding history
+// entry to status: "posted".
+async function handleCompleteSubmission({ result }) {
+  try {
+    if (!result || !result.redditId) return { success: false, error: "missing result" };
+
+    const session = await chrome.storage.session.get("pendingSubmission");
+    const pending = session.pendingSubmission;
+    if (!pending) return { success: false, error: "no pending submission" };
+
+    const STALE_MS = 90 * 1000;
+    if (Date.now() - (pending.stagedAt || 0) > STALE_MS) {
+      await chrome.storage.session.remove("pendingSubmission");
+      return { success: false, error: "stale pending submission" };
+    }
+
+    if (pending.expectedSubreddit &&
+        result.subreddit &&
+        pending.expectedSubreddit.toLowerCase() !== result.subreddit.toLowerCase()) {
+      return { success: false, error: "subreddit mismatch" };
+    }
+
+    const { history = [] } = await chrome.storage.local.get("history");
+    const entry = history.find((h) => h.id === pending.submissionId);
+    if (!entry) {
+      await chrome.storage.session.remove("pendingSubmission");
+      return { success: false, error: "history entry vanished" };
+    }
+
+    entry.status = "posted";
+    entry.finalContent = result.finalContent || entry.finalContent || entry.text;
+    entry.redditId = result.redditId;
+    entry.permalink = result.permalink;
+    entry.postedAt = result.postedAt || Date.now();
+
+    await chrome.storage.local.set({ history });
+    await chrome.storage.session.remove("pendingSubmission");
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: String(err) };
+  }
 }
 
 // ===== Generate Handler (extended with tone/persona/reaction/refinement) =====

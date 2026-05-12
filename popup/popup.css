@@ -1365,8 +1365,8 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 
 .card-meta {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 6px;
   margin-bottom: 5px;
 }
 
@@ -1380,9 +1380,44 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   color: var(--accent);
 }
 
+.card-status {
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+}
+.card-status.status-posted {
+  background: var(--green-bg);
+  color: var(--green);
+}
+.card-status.status-draft {
+  background: var(--yellow-bg);
+  color: var(--yellow);
+}
+.card-status.status-removed {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
 .card-date {
   font-size: 9px;
   color: var(--text2);
+  margin-left: auto;
+}
+
+.card-link {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+  padding: 4px 8px;
+  border-radius: var(--r-pill);
+  transition: background 0.15s;
+}
+.card-link:hover {
+  background: var(--accent-bg);
 }
 
 .card-text {

@@ -54,6 +54,40 @@
     document.head.appendChild(style);
   }
 
+  // ---------- logged-in user detection ----------
+  function detectLoggedInUser() {
+    // New reddit / shreddit
+    const drawer = document.querySelector("shreddit-app, shreddit-async-loader, shreddit-user-drawer");
+    const userAttr = drawer?.getAttribute?.("user") || drawer?.getAttribute?.("username");
+    if (userAttr) return userAttr;
+
+    const facepalmTracker = document.querySelector('faceplate-tracker[noun="logged_in_user"]');
+    const trackedUser = facepalmTracker?.getAttribute?.("user");
+    if (trackedUser) return trackedUser;
+
+    // Profile chip / avatar with the logged-in username
+    const profileLink = document.querySelector("a[href^='/user/'][aria-label*='Open user menu' i]");
+    if (profileLink) {
+      const href = profileLink.getAttribute("href") || "";
+      const m = href.match(/\/user\/([^/?#]+)/);
+      if (m) return m[1];
+    }
+
+    // Old reddit
+    const oldMeta = document.querySelector("meta[name='username']");
+    if (oldMeta) return oldMeta.getAttribute("content") || "";
+
+    // Last-ditch — look for a header link with /user/<name> matching itself
+    const headerLinks = document.querySelectorAll("header a[href^='/user/'], nav a[href^='/user/']");
+    for (const a of headerLinks) {
+      const t = (a.textContent || "").trim().replace(/^u\//, "");
+      if (t) return t;
+    }
+    return "";
+  }
+
+  let loggedInUser = "";
+
   // ---------- page context ----------
   function getPageContext() {
     const url = location.href;
@@ -392,9 +426,109 @@
     composers.forEach(injectReplyTriggerOn);
   }
 
+  // ---------- Phase 3: submission detection ----------
+  // We track which comment nodes we've already reported so DOM churn (reflows,
+  // SPA re-renders) doesn't re-fire the completion. Set survives this content
+  // script's lifetime.
+  const reportedRedditIds = new Set();
+
+  function commentNodeAuthor(el) {
+    if (!el) return "";
+    return (
+      el.getAttribute("author") ||
+      el.querySelector("[slot='authorName']")?.textContent?.trim() ||
+      el.querySelector("a[href*='/user/']")?.textContent?.replace(/^u\//, "").trim() ||
+      el.querySelector(".author")?.textContent?.trim() ||
+      ""
+    );
+  }
+
+  function commentNodeText(el) {
+    if (!el) return "";
+    const bodyEl =
+      el.querySelector('[slot="comment"]') ||
+      el.querySelector("[data-testid='comment'] .md") ||
+      el.querySelector(".usertext-body .md") ||
+      el.querySelector(".md") ||
+      el.querySelector("p");
+    return (bodyEl?.textContent || "").trim();
+  }
+
+  function commentNodeRedditId(el) {
+    if (!el) return "";
+    const raw =
+      el.getAttribute("thingid") ||
+      el.getAttribute("thing-id") ||
+      el.id ||
+      el.getAttribute("data-comment-id") ||
+      "";
+    // Normalize "t1_xxx" form. If we got a raw id without prefix, leave it.
+    if (raw && !raw.startsWith("t1_") && !raw.startsWith("t3_") && /^[a-z0-9]+$/i.test(raw)) {
+      return "t1_" + raw;
+    }
+    return raw;
+  }
+
+  function buildPermalink() {
+    // For comment permalink pages we have post id in path; otherwise current URL is the post page
+    const path = location.pathname.split("/").filter(Boolean);
+    const commentsIdx = path.indexOf("comments");
+    if (commentsIdx >= 0 && path[commentsIdx + 1]) {
+      const postId = path[commentsIdx + 1];
+      const sub = (() => {
+        const i = path.indexOf("r");
+        return i >= 0 ? path[i + 1] || "" : "";
+      })();
+      return { postId, subreddit: sub };
+    }
+    return { postId: "", subreddit: "" };
+  }
+
+  async function reportSubmission(commentEl) {
+    const redditId = commentNodeRedditId(commentEl);
+    if (!redditId || reportedRedditIds.has(redditId)) return;
+    reportedRedditIds.add(redditId);
+
+    const { postId, subreddit } = buildPermalink();
+    const finalContent = commentNodeText(commentEl);
+    const permalink = postId
+      ? `https://www.reddit.com/r/${subreddit}/comments/${postId}/_/${redditId.replace(/^t1_/, "")}/`
+      : "";
+
+    try {
+      await chrome.runtime.sendMessage({
+        type: "completeSubmission",
+        result: {
+          redditId,
+          permalink,
+          finalContent,
+          subreddit,
+          postedAt: Date.now(),
+        },
+      });
+    } catch (err) {
+      // Background may not be ready (rare). Drop silently — tracking is best-effort.
+    }
+  }
+
+  function inspectForOwnComments(root) {
+    if (!loggedInUser) return;
+    const sel = "shreddit-comment, [data-testid='comment'], [id^='t1_'], div[thingid^='t1_'], [data-comment-id], .comment";
+    const candidates = root.matches?.(sel)
+      ? [root]
+      : [...(root.querySelectorAll?.(sel) || [])];
+    for (const el of candidates) {
+      const author = commentNodeAuthor(el);
+      if (author && author === loggedInUser) {
+        reportSubmission(el);
+      }
+    }
+  }
+
   // ---------- main loop ----------
   function injectAll() {
     injectStyles();
+    if (!loggedInUser) loggedInUser = detectLoggedInUser();
     injectSubmitTrigger();
     injectCommentTrigger();
     injectReplyTriggers();
@@ -410,7 +544,14 @@
   injectAll();
 
   let debounce;
-  const observer = new MutationObserver(() => {
+  const observer = new MutationObserver((mutations) => {
+    // Inspect newly-added nodes for own-authored comments before debouncing
+    // injection (which only runs once per batch).
+    for (const m of mutations) {
+      for (const node of m.addedNodes) {
+        if (node.nodeType === 1) inspectForOwnComments(node);
+      }
+    }
     clearTimeout(debounce);
     debounce = setTimeout(injectAll, 250);
   });

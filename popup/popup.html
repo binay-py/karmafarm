@@ -25,7 +25,7 @@
   <!-- Tab Bar -->
   <nav class="tab-bar">
     <button class="tab-btn active" data-tab="generate">Generate</button>
-    <button class="tab-btn" data-tab="trending">Discover</button>
+    <button class="tab-btn" data-tab="trending">Plan</button>
     <button class="tab-btn" data-tab="history">History</button>
     <button class="tab-btn" data-tab="more">More</button>
   </nav>
@@ -172,14 +172,15 @@
     <div id="error" class="error-msg" style="display:none;"></div>
   </section>
 
-  <!-- ============ Discover Tab (Trending + Best Time) ============ -->
+  <!-- ============ Plan Tab (pre-posting research: trending + best time) ============ -->
   <section id="tab-trending" class="tab-content">
+    <p class="tab-intro">Plan a post — see what's trending in a subreddit and when's the best time to drop yours.</p>
     <div class="input-row">
       <input type="text" id="trending-subreddit" placeholder="Subreddit" class="input-main">
     </div>
     <div class="btn-row">
-      <button id="trending-btn" class="pill-btn accent">Get Trending</button>
-      <button id="besttime-btn" class="pill-btn">Best Time</button>
+      <button id="trending-btn" class="pill-btn accent">Trending topics</button>
+      <button id="besttime-btn" class="pill-btn">Best time to post</button>
     </div>
     <div id="trending-loading" class="loading" style="display:none;">
       <div class="spinner"></div>

@@ -302,6 +302,15 @@ body {
 
 .tab-content.active { display: block; }
 
+/* One-line orienting hint at the top of a tab so the purpose is obvious
+   before the user reads any controls. */
+.tab-intro {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text2);
+  margin-bottom: 10px;
+}
+
 /* ===== Mode Bar ===== */
 .mode-bar {
   display: flex;

@@ -49,13 +49,15 @@
 
     <!-- Subreddit -->
     <div class="input-row">
-      <input type="text" id="subreddit" placeholder="Subreddit" class="input-main">
-      <button id="fav-sub-btn" class="icon-action" title="Save to favorites">&#9734;</button>
+      <div class="input-with-icon">
+        <input type="text" id="subreddit" placeholder="Subreddit" class="input-main">
+        <button id="fav-sub-btn" class="input-icon-btn" title="Save to favorites">&#9734;</button>
+      </div>
     </div>
     <div id="fav-subs" class="fav-subs" style="display:none;"></div>
 
     <!-- Topic -->
-    <textarea id="topic" rows="2" placeholder="Topic or context (auto-filled from Reddit page)"></textarea>
+    <textarea id="topic" rows="4" placeholder="Topic or context (auto-filled from Reddit page)"></textarea>
 
     <!-- Comment Picker -->
     <div id="comment-picker" class="comment-picker" style="display:none;">
@@ -84,7 +86,7 @@
           <select id="persona-select" title="Persona">
             <option value="">No persona</option>
           </select>
-          <span class="pro-lock-badge" id="persona-lock" style="display:none;">PRO</span>
+          <span class="pro-lock-badge pro-corner" id="persona-lock" style="display:none;">PRO</span>
         </div>
       </div>
       <label class="toggle-row">

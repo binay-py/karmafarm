@@ -582,6 +582,7 @@ input::placeholder, textarea::placeholder { color: var(--text2); opacity: 0.5; }
 .comment-list {
   max-height: 200px;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -590,6 +591,15 @@ input::placeholder, textarea::placeholder { color: var(--text2); opacity: 0.5; }
 .comment-list.collapsed {
   max-height: 150px;
   overflow: hidden;
+}
+
+/* Long URLs / unbreakable strings in scraped comments must wrap, otherwise
+   the comment-list grows a horizontal scrollbar whose accent-colored thumb
+   draws a thick orange stripe under the selected card. */
+.comment-item,
+.comment-item * {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .comment-item {

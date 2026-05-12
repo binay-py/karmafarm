@@ -31,6 +31,7 @@ const MESSAGE_HANDLERS = {
   getPremiumStatus: handleGetPremiumStatus,
   validateLicense: handleValidateLicense,
   setPostReminder: handleSetPostReminder,
+  openPopupWithIntent: handleOpenPopupWithIntent,
 };
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -40,6 +41,46 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true; // keep channel open for async response
   }
 });
+
+// ===== Open Popup with Intent (Phase 1) =====
+// Stash an intent from a Reddit-page trigger, then try to open the popup.
+// chrome.action.openPopup() requires Chrome 127+ and a user gesture. The click
+// in the content script counts as a gesture; if the API isn't available or
+// fails, we badge the action so the user knows to click the extension icon.
+async function handleOpenPopupWithIntent({ intent }) {
+  try {
+    if (!intent || typeof intent !== "object") {
+      return { success: false, error: "missing intent" };
+    }
+    await chrome.storage.session.set({ activeIntent: intent });
+
+    if (typeof chrome.action?.openPopup === "function") {
+      try {
+        await chrome.action.openPopup();
+        clearActionBadge();
+        return { success: true };
+      } catch (err) {
+        // user-gesture timeout / unsupported context — fall through to badge
+      }
+    }
+
+    setActionBadge("!");
+    return { success: false, fallback: "badge" };
+  } catch (err) {
+    return { success: false, error: String(err) };
+  }
+}
+
+function setActionBadge(text) {
+  try {
+    chrome.action.setBadgeText({ text });
+    chrome.action.setBadgeBackgroundColor({ color: "#ff4500" });
+  } catch (_) {}
+}
+
+function clearActionBadge() {
+  try { chrome.action.setBadgeText({ text: "" }); } catch (_) {}
+}
 
 // ===== Generate Handler (extended with tone/persona/reaction/refinement) =====
 async function handleGenerate({ subreddit, topic, mode, tone, personaId, reaction }) {

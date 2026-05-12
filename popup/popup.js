@@ -754,6 +754,92 @@ document.addEventListener("DOMContentLoaded", () => {
 
   readPageBtn?.addEventListener("click", readPage);
 
+  // ===== Active Intent (Phase 1) =====
+  // When the popup opens from a Reddit-page trigger, an Intent is staged in
+  // chrome.storage.session. Read it, show banner, auto-fill the Generate tab.
+  // The intent stays in storage until the user dismisses the banner — so an
+  // accidental popup close doesn't lose state.
+  let activeIntentApplied = null;
+
+  function intentBannerClear() {
+    const banner = document.getElementById("intent-banner");
+    if (banner) banner.style.display = "none";
+    activeIntentApplied = null;
+    chrome.storage.session?.remove?.("activeIntent").catch(() => {});
+    try { chrome.action?.setBadgeText?.({ text: "" }); } catch (_) {}
+  }
+
+  function showIntentBanner(intent) {
+    const banner = document.getElementById("intent-banner");
+    if (!banner) return;
+    const label = banner.querySelector(".intent-banner-label");
+    const ctx = banner.querySelector(".intent-banner-context");
+    const verbMap = { post: "Posting", comment: "Commenting", reply: "Replying" };
+    const verb = verbMap[intent.mode] || "Generating";
+    const subText = intent.subreddit ? ` in r/${intent.subreddit}` : "";
+    label.textContent = `▸ ${verb}${subText}`;
+
+    let contextLine = "";
+    if (intent.mode === "reply" && intent.parentComment?.author) {
+      const snip = (intent.parentComment.text || "").slice(0, 90);
+      contextLine = `to u/${intent.parentComment.author}${snip ? ': "' + snip + (intent.parentComment.text.length > 90 ? "…" : "") + '"' : ""}`;
+    } else if (intent.postTitle) {
+      const t = intent.postTitle.slice(0, 100);
+      contextLine = `"${t}${intent.postTitle.length > 100 ? "…" : ""}"`;
+    } else if (intent.flavor === "promote") {
+      contextLine = "Promotion mode";
+    }
+    ctx.textContent = contextLine;
+    banner.style.display = "flex";
+  }
+
+  function applyIntent(intent) {
+    activeIntentApplied = intent;
+    showIntentBanner(intent);
+
+    // Switch to Generate tab
+    const generateTabBtn = document.querySelector('.tab-btn[data-tab="generate"]');
+    generateTabBtn?.click();
+
+    // Map intent mode -> Generate-tab mode bar (reply maps to comment)
+    const intentToMode = { post: "post", comment: "comment", reply: "comment" };
+    const targetMode = intentToMode[intent.mode];
+    if (targetMode) {
+      const modeBtn = document.querySelector(`.mode-btn[data-mode="${targetMode}"]`);
+      if (modeBtn) modeBtn.click();
+    }
+
+    // Fill subreddit
+    if (intent.subreddit && subredditInput) {
+      subredditInput.value = intent.subreddit;
+    }
+
+    // Fill topic with available context (overwrites if intent is fresh)
+    if (topicInput && (intent.postTitle || intent.postBody || intent.parentComment)) {
+      let topic = "";
+      if (intent.postTitle) topic += "Post: " + intent.postTitle + "\n";
+      if (intent.postBody) {
+        const trimmed = intent.postBody.length > 1500
+          ? intent.postBody.slice(0, 1500) + "..."
+          : intent.postBody;
+        topic += "Body: " + trimmed + "\n";
+      }
+      if (intent.parentComment) {
+        topic += `\n[REPLY TO THIS COMMENT]: ${intent.parentComment.text || ""}\n`;
+      }
+      topicInput.value = topic.trim();
+    }
+  }
+
+  document.getElementById("intent-banner-close")?.addEventListener("click", intentBannerClear);
+
+  (async () => {
+    try {
+      const { activeIntent } = await chrome.storage.session.get("activeIntent");
+      if (activeIntent) applyIntent(activeIntent);
+    } catch (_) {}
+  })();
+
   // ===== Improvement #3: Auto-read on popup open with non-Reddit state =====
   (async () => {
     try {

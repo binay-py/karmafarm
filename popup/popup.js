@@ -642,6 +642,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (data.subreddit) subredditInput.value = data.subreddit;
       topicInput.value = data.topicContext;
+      collapseTopicPeek(data);
 
       // ===== Submit/Create page — Full Post Mode =====
       if (data.isSubmitPage) {
@@ -680,7 +681,11 @@ document.addEventListener("DOMContentLoaded", () => {
         generateBtn.textContent = "Generate";
       }
 
-      if (data.isCommentPermalink) {
+      // Smart default mode based on page type. The user opened the popup on
+      // a post or comment page, so they're almost certainly writing a reply,
+      // not brainstorming titles. Switching to Comment mode means zero clicks
+      // before they're in the right place.
+      if (data.isCommentPermalink || data.postTitle) {
         modeBtns.forEach((b) => b.classList.remove("active"));
         const commentBtn = document.querySelector('[data-mode="comment"]');
         if (commentBtn) {
@@ -755,6 +760,40 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   readPageBtn?.addEventListener("click", readPage);
+
+  // ===== Topic peek — collapse the auto-filled topic to a single line so
+  // the wall of scraped markdown doesn't dominate the popup. =====
+  const topicPeek = document.getElementById("topic-peek");
+  const topicPeekText = topicPeek?.querySelector(".topic-peek-text");
+  const topicEditBtn = document.getElementById("topic-edit-btn");
+
+  function buildPeekText(data) {
+    // Prefer post title; fall back to first non-empty line of topicContext
+    if (data?.postTitle) return data.postTitle;
+    const ctx = (data?.topicContext || "").trim();
+    if (!ctx) return "";
+    const firstLine = ctx.split("\n").find((l) => l.trim()) || "";
+    return firstLine.replace(/^Post:\s*/, "").trim();
+  }
+
+  function collapseTopicPeek(data) {
+    if (!topicPeek || !topicInput) return;
+    const peekText = buildPeekText(data);
+    if (!peekText) { expandTopicPeek(); return; }
+    topicPeekText.textContent = peekText;
+    topicPeek.style.display = "flex";
+    topicInput.style.display = "none";
+  }
+
+  function expandTopicPeek() {
+    if (!topicPeek || !topicInput) return;
+    topicPeek.style.display = "none";
+    topicInput.style.display = "";
+    topicInput.focus();
+  }
+
+  topicPeek?.addEventListener("click", expandTopicPeek);
+  topicEditBtn?.addEventListener("click", (e) => { e.stopPropagation(); expandTopicPeek(); });
 
   // ===== Phase 4: Flavor (context | promote) state + promote UI =====
   let currentFlavor = "context";
@@ -1230,6 +1269,13 @@ document.addEventListener("DOMContentLoaded", () => {
   // ===== Feature #8: Quick Reactions =====
   function updateQuickReactionsVisibility() {
     quickReactions.style.display = currentMode === "comment" ? "block" : "none";
+    // Comments picker is only useful in Comment mode — hide it in Titles/Post
+    // so those modes don't show irrelevant info. Comments are still scraped
+    // and stored on lastPageData for when the user switches into Comment mode.
+    if (commentPicker) {
+      const wantPicker = currentMode === "comment" && lastPageData?.allComments?.length > 0;
+      commentPicker.style.display = wantPicker ? "block" : "none";
+    }
   }
 
   reactionBtns.forEach((btn) => {
@@ -1413,6 +1459,10 @@ document.addEventListener("DOMContentLoaded", () => {
     crossPostResults.style.display = "none";
     loadingEl.style.display = "flex";
     generateBtn.disabled = true;
+    // Bring the spinner into view so the user knows the popup is working
+    requestAnimationFrame(() => {
+      loadingEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
 
     const tone = toneSelect.value;
     const personaId = personaSelect.value;
@@ -1554,6 +1604,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
     resultsList.innerHTML = "";
     resultsEl.style.display = "block";
+    // Smooth-scroll to the freshly-rendered results so the user doesn't have
+    // to hunt for them.
+    requestAnimationFrame(() => {
+      resultsEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
 
     const hasSelectedComment = selectedCommentIdx !== "";
 
@@ -1664,6 +1719,9 @@ document.addEventListener("DOMContentLoaded", () => {
   function displayFullPostResult(result) {
     resultsList.innerHTML = "";
     resultsEl.style.display = "block";
+    requestAnimationFrame(() => {
+      resultsEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
 
     const card = document.createElement("div");
     card.className = "result-card fullpost-card";

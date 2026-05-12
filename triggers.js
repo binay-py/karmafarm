@@ -516,43 +516,35 @@
     const results = [];
     const seen = new Set();
 
-    // Deep walk both light DOM and any open shadow roots. Reddit's
-    // shreddit-composer often hides Cancel/Comment inside an open shadow root.
-    const allBtns = deepQueryAll(document, (n) => n && n.tagName === "BUTTON" && isVisible(n));
+    // PRIMARY (shreddit / new reddit): the rendered action row is a div with
+    // slot="action-bar-right" that lives INSIDE reddit-rte's shadow root.
+    // Inject directly there so we land alongside the projected Cancel/Submit
+    // slot elements, not as orphaned light-DOM children of shreddit-composer
+    // (which have no matching unnamed slot and never render).
+    for (const node of deepWalk(document)) {
+      if (!node || node.nodeType !== 1 || node.tagName !== "DIV") continue;
+      if (node.getAttribute?.("slot") !== "action-bar-right") continue;
+      if (!isVisible(node)) continue;
+      if (seen.has(node)) continue;
+      seen.add(node);
 
-    for (const btn of allBtns) {
-      const label = btnLabel(btn);
-      const looksLikeSubmit = label === "comment" || label === "reply" || label === "submit";
-      if (!looksLikeSubmit) continue;
-
-      // Walk up a few levels to find an action row that ALSO contains a
-      // visible Cancel button. Cross shadow-root boundaries: when the parent
-      // chain ends at a shadow root, jump to that root's host.
-      let row = btn.parentNode;
-      let foundRow = null;
-      for (let i = 0; i < 6 && row; i++) {
-        if (row.nodeType !== 1 && row.host) {
-          row = row.host;
-          continue;
+      // Walk up across shadow boundaries to find the owning composer for
+      // classification (comment vs reply).
+      let host = node.parentNode;
+      let composer = null;
+      for (let i = 0; i < 12 && host; i++) {
+        if (host.nodeType !== 1 && host.host) { host = host.host; continue; }
+        const tag = host.tagName || "";
+        if (tag === "SHREDDIT-COMPOSER" || tag === "SHREDDIT-COMMENT-COMPOSER" || tag === "FACEPLATE-FORM") {
+          composer = host;
+          break;
         }
-        const cancel = deepQueryAll(row, (n) => {
-          if (!n || n.tagName !== "BUTTON" || !isVisible(n)) return false;
-          return btnLabel(n) === "cancel";
-        }).find(Boolean);
-        if (cancel && cancel !== btn) { foundRow = row; break; }
-        row = row.parentNode || row.host || null;
+        host = host.parentNode || host.host || null;
       }
-      if (!foundRow) continue;
-      if (seen.has(foundRow)) continue;
-      seen.add(foundRow);
-
-      const composer = btn.closest?.(
-        "shreddit-composer, shreddit-comment-composer, faceplate-form, form, .usertext-edit"
-      ) || foundRow;
-      results.push({ composer, actionBar: foundRow });
+      results.push({ composer: composer || node, actionBar: node });
     }
 
-    // Old reddit: usertext-edit form fallback (light DOM, no shadow).
+    // FALLBACK A (old reddit): usertext-edit form — light DOM, no shadow.
     document.querySelectorAll(".commentarea .usertext-edit form, .commentarea .child .usertext-edit form").forEach((form) => {
       if (!isVisible(form)) return;
       const saveBtn = form.querySelector("button[type='submit'], .save");
@@ -563,12 +555,57 @@
       }
     });
 
+    // FALLBACK B (other shreddit shapes): structural Comment+Cancel sibling
+    // heuristic, but require the resolved row to NOT be a custom element host.
+    // A row whose tagName ends in "-COMPOSER" or "-FORM" is a shadow-DOM host
+    // and won't render arbitrary light-DOM children. Skip it.
+    if (results.length === 0) {
+      const allBtns = deepQueryAll(document, (n) => n && n.tagName === "BUTTON" && isVisible(n));
+      for (const btn of allBtns) {
+        const label = btnLabel(btn);
+        if (!(label === "comment" || label === "reply" || label === "submit")) continue;
+
+        let row = btn.parentNode;
+        let foundRow = null;
+        for (let i = 0; i < 6 && row; i++) {
+          if (row.nodeType !== 1 && row.host) { row = row.host; continue; }
+          const tag = row.tagName || "";
+          const isHostElement = tag.endsWith("-COMPOSER") || tag.endsWith("-FORM") || tag === "FACEPLATE-FORM";
+          if (!isHostElement) {
+            const cancel = deepQueryAll(row, (n) => {
+              if (!n || n.tagName !== "BUTTON" || !isVisible(n)) return false;
+              return btnLabel(n) === "cancel";
+            }).find(Boolean);
+            if (cancel && cancel !== btn) { foundRow = row; break; }
+          }
+          row = row.parentNode || row.host || null;
+        }
+        if (!foundRow || seen.has(foundRow)) continue;
+        seen.add(foundRow);
+
+        const composer = btn.closest?.(
+          "shreddit-composer, shreddit-comment-composer, faceplate-form, form, .usertext-edit"
+        ) || foundRow;
+        results.push({ composer, actionBar: foundRow });
+      }
+    }
+
     return results;
   }
 
   function classifyComposer(composer) {
-    const parentComment = composer.closest("shreddit-comment, [data-testid='comment'], [id^='t1_'], div[thingid^='t1_'], [data-comment-id], .comment");
-    return parentComment ? { kind: "reply", parentComment } : { kind: "comment", parentComment: null };
+    // closest() doesn't cross shadow boundaries — walk manually so we catch
+    // composers nested inside a shreddit-comment that lives in a different
+    // shadow tree.
+    const commentSel = "shreddit-comment, [data-testid='comment'], [id^='t1_'], div[thingid^='t1_'], [data-comment-id], .comment";
+    let node = composer;
+    while (node) {
+      if (node.nodeType === 1 && node.matches?.(commentSel)) {
+        return { kind: "reply", parentComment: node };
+      }
+      node = node.parentNode || node.host || null;
+    }
+    return { kind: "comment", parentComment: null };
   }
 
   // Track shadow roots we've already injected styles into so the trigger

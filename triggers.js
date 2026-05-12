@@ -68,6 +68,42 @@
     return { url, isOld, subreddit, isSubmit, isPostPermalink, isCommentPermalink };
   }
 
+  // ---------- field extraction (post permalink) ----------
+  function readPostTitle() {
+    const candidates = [
+      "shreddit-post h1",
+      "shreddit-post [slot='title']",
+      "[data-test-id='post-content'] h1",
+      "h1[id^='post-title']",
+      ".sitetable .thing.link a.title",
+      "h1",
+    ];
+    for (const sel of candidates) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const v = (el.textContent || "").trim();
+        if (v) return v;
+      }
+    }
+    return "";
+  }
+
+  function readPostBody() {
+    const candidates = [
+      "shreddit-post [slot='text-body']",
+      "[data-test-id='post-content'] [data-click-id='text']",
+      ".sitetable .thing .usertext-body .md",
+    ];
+    for (const sel of candidates) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const v = (el.textContent || "").trim();
+        if (v) return v.slice(0, 1500);
+      }
+    }
+    return "";
+  }
+
   // ---------- field extraction (submit page) ----------
   function readSubmitTitle() {
     const candidates = [
@@ -211,11 +247,157 @@
     document.body.appendChild(btn);
   }
 
+  // ---------- injection: post permalink top-level commenter ----------
+  function findCommentAnchor() {
+    // shreddit "Join the conversation" composer (collapsed placeholder)
+    const placeholder = document.querySelector(
+      'faceplate-tracker[noun="comment_composer"], shreddit-comment-composer, [data-testid="comment-composer"]'
+    );
+    if (placeholder && placeholder.offsetParent !== null) {
+      return placeholder.parentElement;
+    }
+    // Fallback: find an element whose text is exactly "Join the conversation"
+    const all = document.querySelectorAll("button, input, textarea, div, span");
+    for (const el of all) {
+      const txt = (el.textContent || el.placeholder || "").trim().toLowerCase();
+      if (txt === "join the conversation") {
+        let host = el;
+        for (let i = 0; i < 4 && host && host.parentElement; i++) host = host.parentElement;
+        return host;
+      }
+    }
+    return null;
+  }
+
+  function injectCommentTrigger() {
+    const ctx = getPageContext();
+    if (!ctx.isPostPermalink) return;
+
+    const anchor = findCommentAnchor();
+    if (!anchor) return;
+    if (anchor.querySelector(`[${KF_ATTR}][data-kf-role="comment"]`)) return;
+
+    const trigger = makeTrigger("Comment via KarmaFarm", () => fireIntent({
+      mode: "comment",
+      flavor: "context",
+      subreddit: ctx.subreddit,
+      postTitle: readPostTitle(),
+      postBody: readPostBody(),
+    }));
+    trigger.setAttribute("data-kf-role", "comment");
+    trigger.style.margin = "8px 0";
+    trigger.style.display = "flex";
+    trigger.style.width = "fit-content";
+    anchor.insertAdjacentElement("afterend", trigger);
+  }
+
+  // ---------- injection: reply composer (per-comment) ----------
+  function readCommentNodeAuthor(commentEl) {
+    if (!commentEl) return "";
+    return (
+      commentEl.getAttribute("author") ||
+      commentEl.querySelector("[slot='authorName']")?.textContent?.trim() ||
+      commentEl.querySelector("a[href*='/user/']")?.textContent?.replace(/^u\//, "").trim() ||
+      commentEl.querySelector(".author")?.textContent?.trim() ||
+      ""
+    );
+  }
+
+  function readCommentNodeText(commentEl) {
+    if (!commentEl) return "";
+    const bodyEl =
+      commentEl.querySelector('[slot="comment"]') ||
+      commentEl.querySelector("[data-testid='comment'] .md") ||
+      commentEl.querySelector(".usertext-body .md") ||
+      commentEl.querySelector(".md") ||
+      commentEl.querySelector("p");
+    return (bodyEl?.textContent || "").trim();
+  }
+
+  function readCommentNodeId(commentEl) {
+    if (!commentEl) return "";
+    return (
+      commentEl.getAttribute("thingid") ||
+      commentEl.getAttribute("thing-id") ||
+      commentEl.id ||
+      commentEl.getAttribute("data-comment-id") ||
+      ""
+    );
+  }
+
+  function findOpenReplyComposers() {
+    // Reddit reply composers carry a "Reply to u/..." placeholder. Detect those.
+    const composers = [];
+    const candidates = document.querySelectorAll(
+      "shreddit-composer, shreddit-comment-composer, [contenteditable='true']"
+    );
+    for (const c of candidates) {
+      const placeholder = (c.getAttribute("placeholder") || c.querySelector("[placeholder]")?.getAttribute("placeholder") || "").toLowerCase();
+      const visibleText = (c.querySelector("[aria-label]")?.getAttribute("aria-label") || "").toLowerCase();
+      const looksLikeReply = /^reply to /i.test(placeholder) || /^reply to /i.test(visibleText);
+      // For shreddit-composers nested inside a comment, also treat as reply
+      const inComment = c.closest("shreddit-comment, [data-testid='comment'], [id^='t1_'], div[thingid^='t1_'], [data-comment-id]");
+      if (looksLikeReply || inComment) composers.push(c);
+    }
+    // Old-reddit reply form
+    document.querySelectorAll(".commentarea .child .usertext-edit, .commentarea .usertext-edit form")
+      .forEach((c) => composers.push(c));
+    return composers;
+  }
+
+  function findComposerActionRow(composer) {
+    // Locate the row holding Reddit's Cancel/Comment buttons
+    let actionRow = null;
+    const allBtns = composer.querySelectorAll("button");
+    for (const b of allBtns) {
+      const txt = (b.textContent || "").trim().toLowerCase();
+      if (txt === "comment" || txt === "reply" || txt === "submit") {
+        actionRow = b.parentElement;
+        break;
+      }
+    }
+    return actionRow;
+  }
+
+  function injectReplyTriggerOn(composer) {
+    if (composer.querySelector(`[${KF_ATTR}][data-kf-role="reply"]`)) return;
+    const parentComment = composer.closest("shreddit-comment, [data-testid='comment'], [id^='t1_'], div[thingid^='t1_'], [data-comment-id], .comment");
+    if (!parentComment) return;
+
+    const author = readCommentNodeAuthor(parentComment);
+    const text = readCommentNodeText(parentComment);
+    const redditId = readCommentNodeId(parentComment);
+
+    const ctx = getPageContext();
+    const trigger = makeTrigger("Reply via KarmaFarm", () => fireIntent({
+      mode: "reply",
+      flavor: "context",
+      subreddit: ctx.subreddit,
+      postTitle: readPostTitle(),
+      parentComment: { author, text, redditId },
+    }));
+    trigger.setAttribute("data-kf-role", "reply");
+    trigger.style.margin = "4px 0";
+
+    const actionRow = findComposerActionRow(composer);
+    if (actionRow) {
+      actionRow.insertBefore(trigger, actionRow.firstChild);
+    } else {
+      composer.appendChild(trigger);
+    }
+  }
+
+  function injectReplyTriggers() {
+    const composers = findOpenReplyComposers();
+    composers.forEach(injectReplyTriggerOn);
+  }
+
   // ---------- main loop ----------
   function injectAll() {
     injectStyles();
     injectSubmitTrigger();
-    // Phase 2 will add: comment + reply triggers
+    injectCommentTrigger();
+    injectReplyTriggers();
   }
 
   function cleanupStaleTriggers() {

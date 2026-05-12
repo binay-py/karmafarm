@@ -166,6 +166,8 @@ async function handleCompleteSubmission({ result }) {
 
     await chrome.storage.local.set({ history });
     await chrome.storage.session.remove("pendingSubmission");
+    // Kick off score polling — first tick fires after ~1 min.
+    ensureScorePollAlarm();
     return { success: true };
   } catch (err) {
     return { success: false, error: String(err) };
@@ -1203,6 +1205,10 @@ async function handleSetPostReminder({ subreddit, bestHour, label }) {
 
 // Listen for alarms (Improvement #12)
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === SCORE_POLL_ALARM) {
+    await runScorePollingTick();
+    return;
+  }
   if (!alarm.name.startsWith("post-reminder-")) return;
 
   const { postReminders = [] } = await chrome.storage.local.get("postReminders");
@@ -1221,6 +1227,107 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   const updated = postReminders.filter(r => r.alarmName !== alarm.name);
   await chrome.storage.local.set({ postReminders: updated });
 });
+
+// ===== Score Polling (Phase 5) =====
+const SCORE_POLL_ALARM = "kf-score-poll";
+const SCORE_POLL_PERIOD_MIN = 30;
+const SCORE_POLL_BATCH_CAP = 30;
+const ACTIVE_WINDOW_MS = 24 * 60 * 60 * 1000;          // first 24h
+const FOLLOWUP_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;    // up to 7 days
+const SCORE_HISTORY_CAP = 30;
+
+async function ensureScorePollAlarm() {
+  const existing = await chrome.alarms.get(SCORE_POLL_ALARM);
+  if (!existing) {
+    chrome.alarms.create(SCORE_POLL_ALARM, {
+      delayInMinutes: 1,
+      periodInMinutes: SCORE_POLL_PERIOD_MIN,
+    });
+  }
+}
+
+// Schedule on service-worker startup so we keep polling after browser restart.
+chrome.runtime.onStartup?.addListener?.(() => ensureScorePollAlarm());
+chrome.runtime.onInstalled.addListener(() => ensureScorePollAlarm());
+
+function isPollDue(entry) {
+  if (!entry || entry.status !== "posted") return false;
+  if (!entry.postedAt || !entry.permalink) return false;
+  if (entry.scorePollingState === "complete") return false;
+  const ageMs = Date.now() - entry.postedAt;
+  if (ageMs > FOLLOWUP_WINDOW_MS) return false; // beyond on-demand only
+  const lastPolled = entry.lastScoredAt || 0;
+  const since = Date.now() - lastPolled;
+  if (ageMs < ACTIVE_WINDOW_MS) return since >= 6 * 60 * 60 * 1000 - jitterMs();
+  return since >= 24 * 60 * 60 * 1000 - jitterMs();
+}
+
+function jitterMs() {
+  // ±10 min jitter so we don't all hit Reddit at the same wall-clock minute
+  return Math.floor((Math.random() - 0.5) * 20 * 60 * 1000);
+}
+
+function jsonUrlFromPermalink(permalink) {
+  if (!permalink) return "";
+  return permalink.replace(/\/?$/, "") + ".json";
+}
+
+async function fetchScoreFor(entry) {
+  const url = jsonUrlFromPermalink(entry.permalink);
+  if (!url) return null;
+  try {
+    const res = await fetch(url, { credentials: "omit" });
+    if (!res.ok) return { error: "HTTP " + res.status };
+    const data = await res.json();
+    // For comment permalinks Reddit returns [postListing, commentListing].
+    // The targeted comment is the first child of the second listing.
+    const listing = Array.isArray(data) ? data[1] : data;
+    const child = listing?.data?.children?.[0]?.data;
+    if (!child) return { error: "no child" };
+    const removed = child.removed === true ||
+      child.body === "[removed]" || child.body === "[deleted]" ||
+      child.selftext === "[removed]" || child.selftext === "[deleted]";
+    return {
+      score: typeof child.score === "number" ? child.score : null,
+      removed,
+    };
+  } catch (err) {
+    return { error: String(err) };
+  }
+}
+
+async function runScorePollingTick() {
+  try {
+    const { history = [] } = await chrome.storage.local.get("history");
+    const due = history.filter(isPollDue).slice(0, SCORE_POLL_BATCH_CAP);
+    if (due.length === 0) return;
+
+    let touched = false;
+    for (const entry of due) {
+      const r = await fetchScoreFor(entry);
+      if (!r || r.error) continue;
+      entry.lastScoredAt = Date.now();
+      if (r.removed) {
+        entry.status = "removed";
+        entry.scorePollingState = "complete";
+      } else if (typeof r.score === "number") {
+        entry.score = r.score;
+        entry.upvotes = r.score; // also populate the existing manual field
+        const hist = Array.isArray(entry.scoreHistory) ? entry.scoreHistory : [];
+        hist.push({ score: r.score, t: Date.now() });
+        if (hist.length > SCORE_HISTORY_CAP) hist.splice(0, hist.length - SCORE_HISTORY_CAP);
+        entry.scoreHistory = hist;
+        // Mark complete when we've exited the follow-up window
+        const ageMs = Date.now() - (entry.postedAt || 0);
+        if (ageMs > FOLLOWUP_WINDOW_MS) entry.scorePollingState = "complete";
+      }
+      touched = true;
+    }
+    if (touched) await chrome.storage.local.set({ history });
+  } catch (_) {
+    // best-effort; swallow
+  }
+}
 
 // ===== Storage Helpers =====
 async function getSettings() {

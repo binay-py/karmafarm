@@ -1529,6 +1529,18 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   background: var(--accent-bg);
 }
 
+.card-score {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  background: var(--green-bg);
+  color: var(--green);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .card-text {
   font-size: 12px;
   line-height: 1.4;

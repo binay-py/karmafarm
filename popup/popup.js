@@ -3232,11 +3232,26 @@ document.addEventListener("DOMContentLoaded", () => {
       // ===== Improvement #10: Upvote input =====
       const cardActions = document.createElement("div");
       cardActions.className = "card-actions";
+
+      // Phase 5: live score chip (fetched automatically from Reddit)
+      if (typeof h.score === "number") {
+        const scoreChip = document.createElement("span");
+        scoreChip.className = "card-score";
+        scoreChip.textContent = h.score + " ↑";
+        if (h.lastScoredAt) {
+          const mins = Math.max(1, Math.round((Date.now() - h.lastScoredAt) / 60000));
+          scoreChip.title = mins < 60
+            ? `Updated ${mins}m ago`
+            : `Updated ${Math.round(mins/60)}h ago`;
+        }
+        cardActions.appendChild(scoreChip);
+      }
+
       const upvoteInput = document.createElement("input");
       upvoteInput.type = "number";
       upvoteInput.className = "upvote-input";
       upvoteInput.placeholder = "Upvotes";
-      upvoteInput.title = "Track upvotes";
+      upvoteInput.title = "Manual override";
       if (h.upvotes !== null && h.upvotes !== undefined) upvoteInput.value = h.upvotes;
       upvoteInput.addEventListener("change", async () => {
         const val = upvoteInput.value === "" ? null : parseInt(upvoteInput.value);

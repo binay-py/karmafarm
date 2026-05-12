@@ -1689,6 +1689,11 @@ document.addEventListener("DOMContentLoaded", () => {
     resultsEl.style.display = "block";
 
     const hasSelectedComment = selectedCommentIdx !== "";
+    const intentReplyTarget =
+      activeIntentApplied?.mode === "reply" && activeIntentApplied?.parentComment
+        ? activeIntentApplied.parentComment
+        : null;
+    const canReply = hasSelectedComment || !!intentReplyTarget;
 
     results.forEach((text) => {
       const card = document.createElement("div");
@@ -1760,11 +1765,11 @@ document.addEventListener("DOMContentLoaded", () => {
         }));
       }
 
-      if (hasSelectedComment && currentMode === "comment") {
+      if (canReply && currentMode === "comment") {
         const replyBtn = mkBtn("Reply", "primary", async () => {
           replyBtn.disabled = true;
           replyBtn.textContent = "...";
-          await replyOnReddit(text, replyBtn);
+          await replyOnReddit(text, replyBtn, intentReplyTarget);
           if (lastPageData && selectedCommentIdx !== "") {
             const comment = lastPageData.allComments[parseInt(selectedCommentIdx)];
             if (comment) {
@@ -2406,9 +2411,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Reply on Reddit =====
-  async function replyOnReddit(text, btn) {
+  async function replyOnReddit(text, btn, intentTarget) {
     const commentIdx = parseInt(selectedCommentIdx);
-    if (isNaN(commentIdx) || !lastPageData) {
+    const usingIntentTarget = !!(intentTarget && intentTarget.text);
+    if (!usingIntentTarget && (isNaN(commentIdx) || !lastPageData)) {
       showToast("No comment selected to reply to.");
       return;
     }
@@ -2441,26 +2447,30 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
-      // Pass PLAIN text (strip markdown) + author for reliable matching
-      const selectedComment = lastPageData.allComments[commentIdx];
-      const rawText = selectedComment?.text || "";
-      // Strip markdown formatting to get plain text for matching against textContent
+      // Resolve the target comment — either from the picker selection or from
+      // an active Reply intent. Both paths feed text+author into injectReply,
+      // which matches against the live DOM independently of any popup index.
+      const selectedComment = usingIntentTarget
+        ? null
+        : lastPageData.allComments[commentIdx];
+      const rawText = usingIntentTarget ? intentTarget.text : (selectedComment?.text || "");
       const commentText = rawText
-        .replace(/```[\s\S]*?```/g, " ")    // code blocks
-        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1") // [text](url) -> text
-        .replace(/\*\*([^*]*)\*\*/g, "$1")  // **bold** -> bold
-        .replace(/\*([^*]*)\*/g, "$1")      // *italic* -> italic
-        .replace(/^>\s*/gm, "")             // > quotes
-        .replace(/^[-*]\s+/gm, "")          // list items
-        .replace(/^\d+\.\s+/gm, "")         // numbered lists
-        .replace(/\n+/g, " ")               // newlines to spaces
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\*\*([^*]*)\*\*/g, "$1")
+        .replace(/\*([^*]*)\*/g, "$1")
+        .replace(/^>\s*/gm, "")
+        .replace(/^[-*]\s+/gm, "")
+        .replace(/^\d+\.\s+/gm, "")
+        .replace(/\n+/g, " ")
         .trim();
-      const commentAuthor = selectedComment?.author || "";
+      const commentAuthor = usingIntentTarget ? (intentTarget.author || "") : (selectedComment?.author || "");
+      const idxArg = usingIntentTarget ? -1 : commentIdx;
 
       const results = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectReply,
-        args: [commentIdx, text, commentText, commentAuthor],
+        args: [idxArg, text, commentText, commentAuthor],
       });
 
       const result = results?.[0]?.result;
@@ -2472,9 +2482,15 @@ document.addEventListener("DOMContentLoaded", () => {
         await stagePendingSubmission({
           generatedContent: text,
           mode: "reply",
-          subreddit: (lastPageData?.subreddit || "").replace(/^r\//, ""),
+          subreddit: (
+            lastPageData?.subreddit ||
+            activeIntentApplied?.subreddit ||
+            ""
+          ).replace(/^r\//, ""),
           intentId: activeIntentApplied?.intentId,
-          parentRedditId: selectedComment?.redditId || "",
+          parentRedditId: usingIntentTarget
+            ? (intentTarget.redditId || "")
+            : (selectedComment?.redditId || ""),
         });
         // Start cooldown
         lastReplyTime = Date.now();

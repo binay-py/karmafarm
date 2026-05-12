@@ -162,6 +162,10 @@ body {
 
 .header-btn:hover { background: rgba(255,255,255,0.3); transform: scale(1.05); }
 
+/* The gear glyph (⚙) renders visually smaller than the sun (☀) at the same
+   font-size; bump it so the two icons read at the same weight. */
+#settings-btn { font-size: 18px; }
+
 /* ===== Read Page Button ===== */
 .read-page-btn {
   width: 100%;

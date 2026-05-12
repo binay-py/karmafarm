@@ -83,13 +83,13 @@
       .kf-split .kf-chevron:hover { filter: brightness(1.08); }
 
       /* Slim variant for inline placement next to Reddit's own buttons */
-      [slot="action-bar-right"] .kf-split .kf-trigger,
-      [slot="action-bar-right"] .kf-trigger {
+      .kf-split.kf-inline .kf-trigger,
+      .kf-trigger.kf-inline {
         padding: 7px 12px;
         font-size: 12px;
         margin: 0;
       }
-      [slot="action-bar-right"] .kf-split .kf-chevron {
+      .kf-split.kf-inline .kf-chevron {
         padding: 0 8px;
         font-size: 10px;
       }
@@ -462,45 +462,56 @@
   }
 
   // ---------- composer detection (used for both comment + reply triggers) ----------
-  // An "open composer" is any visible Reddit element with an action-bar-right
-  // slot/div (where Cancel + Comment live). Top-level composers sit outside any
-  // shreddit-comment ancestor; nested composers sit inside one (reply).
+  // The reliable signal across all Reddit DOM variants is: a visible submit
+  // button labelled Comment/Reply/Submit whose immediate sibling row contains
+  // a visible Cancel button. Per-comment action rows ("Reply" link below each
+  // comment) lack a Cancel sibling, so they get filtered out.
   function findOpenComposers() {
     const results = [];
+    const seen = new Set();
 
-    // Shreddit / new reddit: the action-bar-right is a flex row holding the
-    // submit-button and cancel-button slots.
-    const actionBars = document.querySelectorAll('[slot="action-bar-right"]');
-    for (const bar of actionBars) {
-      if (!bar.offsetParent) continue; // not visible
-      const composer = bar.closest("shreddit-composer, shreddit-comment-composer, faceplate-form, form, div");
-      results.push({ composer: composer || bar, actionBar: bar });
-    }
+    const allBtns = [...document.querySelectorAll("button")];
+    for (const btn of allBtns) {
+      if (!btn.offsetParent) continue;
+      const txt = (btn.textContent || "").trim().toLowerCase();
+      const aria = (btn.getAttribute("aria-label") || "").toLowerCase();
+      const looksLikeSubmit =
+        txt === "comment" || txt === "reply" || txt === "submit" ||
+        aria === "comment" || aria === "reply" || aria === "submit";
+      if (!looksLikeSubmit) continue;
 
-    // Fallback: locate any inline composer whose visible button is "Comment" or "Reply"
-    if (results.length === 0) {
-      const candidates = document.querySelectorAll("shreddit-composer, shreddit-comment-composer");
-      for (const c of candidates) {
-        if (!c.offsetParent) continue;
-        let actionBar = null;
-        const allBtns = c.querySelectorAll("button");
-        for (const b of allBtns) {
+      // Walk up a few levels to find an action row that ALSO has a visible Cancel button
+      let row = btn.parentElement;
+      let foundRow = null;
+      for (let i = 0; i < 4 && row; i++) {
+        const cancel = [...row.querySelectorAll("button")].find((b) => {
+          if (!b.offsetParent) return false;
           const t = (b.textContent || "").trim().toLowerCase();
-          if (t === "comment" || t === "reply" || t === "submit") {
-            actionBar = b.parentElement;
-            break;
-          }
-        }
-        results.push({ composer: c, actionBar });
+          const a = (b.getAttribute("aria-label") || "").toLowerCase();
+          return t === "cancel" || a === "cancel";
+        });
+        if (cancel) { foundRow = row; break; }
+        row = row.parentElement;
       }
+      if (!foundRow) continue;
+      if (seen.has(foundRow)) continue;
+      seen.add(foundRow);
+
+      const composer = btn.closest(
+        "shreddit-composer, shreddit-comment-composer, faceplate-form, form, .usertext-edit"
+      ) || foundRow;
+      results.push({ composer, actionBar: foundRow });
     }
 
-    // Old reddit: usertext-edit form. Action row is the .help-toggle / .save container
+    // Old reddit: usertext-edit form fallback. The .save button is the submit.
     document.querySelectorAll(".commentarea .usertext-edit form, .commentarea .child .usertext-edit form").forEach((form) => {
       if (!form.offsetParent) return;
       const saveBtn = form.querySelector("button[type='submit'], .save");
       const actionBar = saveBtn?.parentElement;
-      results.push({ composer: form, actionBar });
+      if (actionBar && !seen.has(actionBar)) {
+        seen.add(actionBar);
+        results.push({ composer: form, actionBar });
+      }
     });
 
     return results;
@@ -546,14 +557,15 @@
       () => fireIntent({ ...baseIntent(), flavor: "context" }),
       () => fireIntent({ ...baseIntent(), flavor: "promote" }),
     );
+    trigger.classList.add("kf-inline");
     trigger.setAttribute("data-kf-role", kind);
     trigger.setAttribute("data-kf-composer-injected", "1");
-    // No outer margin — the row already has gap-xs from Reddit
     trigger.style.margin = "0";
 
-    // The slotted row in shreddit uses flex-row-reverse: first DOM child sits
-    // visually rightmost. Insert as the first child so our button ends up on
-    // the right edge, beyond the Comment submit button.
+    // Reddit's slotted row uses flex-row-reverse, so first DOM child is the
+    // visually rightmost element. Insert as first child to land to the right
+    // of Reddit's Comment submit. For old-reddit or non-reverse layouts the
+    // first-child position is still adjacent to the submit button.
     actionBar.insertBefore(trigger, actionBar.firstChild);
   }
 

@@ -516,20 +516,22 @@
     const results = [];
     const seen = new Set();
 
-    // PRIMARY (shreddit / new reddit): the rendered action row is a div with
-    // slot="action-bar-right" that lives INSIDE reddit-rte's shadow root.
-    // Inject directly there so we land alongside the projected Cancel/Submit
-    // slot elements, not as orphaned light-DOM children of shreddit-composer
-    // (which have no matching unnamed slot and never render).
+    // PRIMARY (shreddit / new reddit): find the action row by its structural
+    // fingerprint — a div that holds both <slot name="submit-button"> and
+    // <slot name="cancel-button"> child elements. The div itself is slotted
+    // light DOM (no offsetParent of its own), so we skip the visibility
+    // check; the slot children render the active Cancel/Comment buttons,
+    // confirming the composer is open.
     for (const node of deepWalk(document)) {
       if (!node || node.nodeType !== 1 || node.tagName !== "DIV") continue;
-      if (node.getAttribute?.("slot") !== "action-bar-right") continue;
-      if (!isVisible(node)) continue;
+      const submitSlot = node.querySelector?.('slot[name="submit-button"]');
+      const cancelSlot = node.querySelector?.('slot[name="cancel-button"]');
+      if (!submitSlot || !cancelSlot) continue;
       if (seen.has(node)) continue;
       seen.add(node);
 
-      // Walk up across shadow boundaries to find the owning composer for
-      // classification (comment vs reply).
+      // Walk up across shadow boundaries to find the owning composer host
+      // (for comment vs reply classification).
       let host = node.parentNode;
       let composer = null;
       for (let i = 0; i < 12 && host; i++) {

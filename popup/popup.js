@@ -756,94 +756,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   readPageBtn?.addEventListener("click", readPage);
 
-  // ===== Active Intent (Phase 1) =====
-  // When the popup opens from a Reddit-page trigger, an Intent is staged in
-  // chrome.storage.session. Read it, show banner, auto-fill the Generate tab.
-  // The intent stays in storage until the user dismisses the banner — so an
-  // accidental popup close doesn't lose state.
-  let activeIntentApplied = null;
-
-  function intentBannerClear() {
-    const banner = document.getElementById("intent-banner");
-    if (banner) banner.style.display = "none";
-    activeIntentApplied = null;
-    chrome.storage.session?.remove?.("activeIntent").catch(() => {});
-    try { chrome.action?.setBadgeText?.({ text: "" }); } catch (_) {}
-  }
-
-  function showIntentBanner(intent) {
-    const banner = document.getElementById("intent-banner");
-    if (!banner) return;
-    const label = banner.querySelector(".intent-banner-label");
-    const ctx = banner.querySelector(".intent-banner-context");
-    const verbMap = { post: "Posting", comment: "Commenting", reply: "Replying" };
-    const verb = verbMap[intent.mode] || "Generating";
-    const subText = intent.subreddit ? ` in r/${intent.subreddit}` : "";
-    label.textContent = `▸ ${verb}${subText}`;
-
-    let contextLine = "";
-    if (intent.mode === "reply" && intent.parentComment?.author) {
-      const snip = (intent.parentComment.text || "").slice(0, 90);
-      contextLine = `to u/${intent.parentComment.author}${snip ? ': "' + snip + (intent.parentComment.text.length > 90 ? "…" : "") + '"' : ""}`;
-    } else if (intent.postTitle) {
-      const t = intent.postTitle.slice(0, 100);
-      contextLine = `"${t}${intent.postTitle.length > 100 ? "…" : ""}"`;
-    } else if (intent.flavor === "promote") {
-      contextLine = "Promotion mode";
-    }
-    ctx.textContent = contextLine;
-    banner.style.display = "flex";
-  }
-
-  function applyIntent(intent) {
-    activeIntentApplied = intent;
-    showIntentBanner(intent);
-
-    // Phase 4: honour intent.flavor (defaults to "context")
-    if (intent.flavor === "promote") {
-      const promoteRadio = document.querySelector('input[name="flavor"][value="promote"]');
-      if (promoteRadio) {
-        promoteRadio.checked = true;
-        setFlavor("promote");
-      }
-    }
-
-    // Switch to Generate tab
-    const generateTabBtn = document.querySelector('.tab-btn[data-tab="generate"]');
-    generateTabBtn?.click();
-
-    // Map intent mode -> Generate-tab mode bar (reply maps to comment)
-    const intentToMode = { post: "post", comment: "comment", reply: "comment" };
-    const targetMode = intentToMode[intent.mode];
-    if (targetMode) {
-      const modeBtn = document.querySelector(`.mode-btn[data-mode="${targetMode}"]`);
-      if (modeBtn) modeBtn.click();
-    }
-
-    // Fill subreddit
-    if (intent.subreddit && subredditInput) {
-      subredditInput.value = intent.subreddit;
-    }
-
-    // Fill topic with available context (overwrites if intent is fresh)
-    if (topicInput && (intent.postTitle || intent.postBody || intent.parentComment)) {
-      let topic = "";
-      if (intent.postTitle) topic += "Post: " + intent.postTitle + "\n";
-      if (intent.postBody) {
-        const trimmed = intent.postBody.length > 1500
-          ? intent.postBody.slice(0, 1500) + "..."
-          : intent.postBody;
-        topic += "Body: " + trimmed + "\n";
-      }
-      if (intent.parentComment) {
-        topic += `\n[REPLY TO THIS COMMENT]: ${intent.parentComment.text || ""}\n`;
-      }
-      topicInput.value = topic.trim();
-    }
-  }
-
-  document.getElementById("intent-banner-close")?.addEventListener("click", intentBannerClear);
-
   // ===== Phase 4: Flavor (context | promote) state + promote UI =====
   let currentFlavor = "context";
   let currentPromoStyle = "subtle";
@@ -988,51 +900,6 @@ document.addEventListener("DOMContentLoaded", () => {
     projectId: activeProject?.id || "",
   });
   window.__kfPromoSoftBlock = checkPromoSoftBlock;
-
-  // ===== Phase 3: stage a pending submission so the in-page observer can
-  // upgrade the matching history entry to "posted" once Reddit renders the
-  // new comment under our user. =====
-  async function stagePendingSubmission({ generatedContent, mode, subreddit, intentId, parentRedditId }) {
-    const submissionId = (crypto.randomUUID && crypto.randomUUID()) ||
-      (Date.now() + "_" + Math.random().toString(36).slice(2, 10));
-
-    // Append a draft entry to history so the user sees the in-flight item.
-    const { history = [] } = await chrome.storage.local.get("history");
-    const entry = {
-      id: submissionId,
-      text: (generatedContent || "").slice(0, 500),
-      generatedContent: generatedContent || "",
-      mode,
-      subreddit: (subreddit || "").replace(/^r\//, ""),
-      tone: toneSelect?.value || "default",
-      date: new Date().toISOString(),
-      status: "draft",
-      source: intentId ? "trigger" : "popup",
-      intentId: intentId || null,
-      parentRedditId: parentRedditId || null,
-      upvotes: null,
-    };
-    history.unshift(entry);
-    if (history.length > 500) history.length = 500;
-    await chrome.storage.local.set({ history });
-
-    await chrome.storage.session.set({
-      pendingSubmission: {
-        submissionId,
-        expectedSubreddit: entry.subreddit,
-        expectedMode: mode,
-        stagedAt: Date.now(),
-      },
-    });
-    return submissionId;
-  }
-
-  (async () => {
-    try {
-      const { activeIntent } = await chrome.storage.session.get("activeIntent");
-      if (activeIntent) applyIntent(activeIntent);
-    } catch (_) {}
-  })();
 
   // ===== Improvement #3: Auto-read on popup open with non-Reddit state =====
   (async () => {
@@ -1689,11 +1556,6 @@ document.addEventListener("DOMContentLoaded", () => {
     resultsEl.style.display = "block";
 
     const hasSelectedComment = selectedCommentIdx !== "";
-    const intentReplyTarget =
-      activeIntentApplied?.mode === "reply" && activeIntentApplied?.parentComment
-        ? activeIntentApplied.parentComment
-        : null;
-    const canReply = hasSelectedComment || !!intentReplyTarget;
 
     results.forEach((text) => {
       const card = document.createElement("div");
@@ -1765,11 +1627,11 @@ document.addEventListener("DOMContentLoaded", () => {
         }));
       }
 
-      if (canReply && currentMode === "comment") {
+      if (hasSelectedComment && currentMode === "comment") {
         const replyBtn = mkBtn("Reply", "primary", async () => {
           replyBtn.disabled = true;
           replyBtn.textContent = "...";
-          await replyOnReddit(text, replyBtn, intentReplyTarget);
+          await replyOnReddit(text, replyBtn);
           if (lastPageData && selectedCommentIdx !== "") {
             const comment = lastPageData.allComments[parseInt(selectedCommentIdx)];
             if (comment) {
@@ -2411,10 +2273,9 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Reply on Reddit =====
-  async function replyOnReddit(text, btn, intentTarget) {
+  async function replyOnReddit(text, btn) {
     const commentIdx = parseInt(selectedCommentIdx);
-    const usingIntentTarget = !!(intentTarget && intentTarget.text);
-    if (!usingIntentTarget && (isNaN(commentIdx) || !lastPageData)) {
+    if (isNaN(commentIdx) || !lastPageData) {
       showToast("No comment selected to reply to.");
       return;
     }
@@ -2447,51 +2308,32 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
-      // Resolve the target comment — either from the picker selection or from
-      // an active Reply intent. Both paths feed text+author into injectReply,
-      // which matches against the live DOM independently of any popup index.
-      const selectedComment = usingIntentTarget
-        ? null
-        : lastPageData.allComments[commentIdx];
-      const rawText = usingIntentTarget ? intentTarget.text : (selectedComment?.text || "");
+      // Pass PLAIN text (strip markdown) + author for reliable matching
+      const selectedComment = lastPageData.allComments[commentIdx];
+      const rawText = selectedComment?.text || "";
+      // Strip markdown formatting to get plain text for matching against textContent
       const commentText = rawText
-        .replace(/```[\s\S]*?```/g, " ")
-        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/\*\*([^*]*)\*\*/g, "$1")
-        .replace(/\*([^*]*)\*/g, "$1")
-        .replace(/^>\s*/gm, "")
-        .replace(/^[-*]\s+/gm, "")
-        .replace(/^\d+\.\s+/gm, "")
-        .replace(/\n+/g, " ")
+        .replace(/```[\s\S]*?```/g, " ")    // code blocks
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1") // [text](url) -> text
+        .replace(/\*\*([^*]*)\*\*/g, "$1")  // **bold** -> bold
+        .replace(/\*([^*]*)\*/g, "$1")      // *italic* -> italic
+        .replace(/^>\s*/gm, "")             // > quotes
+        .replace(/^[-*]\s+/gm, "")          // list items
+        .replace(/^\d+\.\s+/gm, "")         // numbered lists
+        .replace(/\n+/g, " ")               // newlines to spaces
         .trim();
-      const commentAuthor = usingIntentTarget ? (intentTarget.author || "") : (selectedComment?.author || "");
-      const idxArg = usingIntentTarget ? -1 : commentIdx;
+      const commentAuthor = selectedComment?.author || "";
 
       const results = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectReply,
-        args: [idxArg, text, commentText, commentAuthor],
+        args: [commentIdx, text, commentText, commentAuthor],
       });
 
       const result = results?.[0]?.result;
       if (result?.success) {
         btn.textContent = "Sent!";
         showToast("Auto-replying on Reddit...");
-        // Stage tracking — the in-page observer will complete this when Reddit
-        // renders the new comment with our user as author.
-        await stagePendingSubmission({
-          generatedContent: text,
-          mode: "reply",
-          subreddit: (
-            lastPageData?.subreddit ||
-            activeIntentApplied?.subreddit ||
-            ""
-          ).replace(/^r\//, ""),
-          intentId: activeIntentApplied?.intentId,
-          parentRedditId: usingIntentTarget
-            ? (intentTarget.redditId || "")
-            : (selectedComment?.redditId || ""),
-        });
         // Start cooldown
         lastReplyTime = Date.now();
         sessionReplyCount++;
@@ -3225,20 +3067,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const badge = document.createElement("span");
       badge.className = "card-badge";
       badge.textContent = h.mode + (h.subreddit ? " · r/" + h.subreddit : "");
-      meta.appendChild(badge);
-
-      if (h.status) {
-        const statusChip = document.createElement("span");
-        statusChip.className = "card-status status-" + h.status;
-        statusChip.textContent = h.status === "posted" ? "Posted" :
-                                 h.status === "draft"  ? "Draft" :
-                                 h.status === "removed" ? "Removed" : h.status;
-        meta.appendChild(statusChip);
-      }
-
       const dateEl = document.createElement("span");
       dateEl.className = "card-date";
       dateEl.textContent = new Date(h.date).toLocaleDateString();
+      meta.appendChild(badge);
       meta.appendChild(dateEl);
 
       const textEl = document.createElement("div");
@@ -3248,26 +3080,11 @@ document.addEventListener("DOMContentLoaded", () => {
       // ===== Improvement #10: Upvote input =====
       const cardActions = document.createElement("div");
       cardActions.className = "card-actions";
-
-      // Phase 5: live score chip (fetched automatically from Reddit)
-      if (typeof h.score === "number") {
-        const scoreChip = document.createElement("span");
-        scoreChip.className = "card-score";
-        scoreChip.textContent = h.score + " ↑";
-        if (h.lastScoredAt) {
-          const mins = Math.max(1, Math.round((Date.now() - h.lastScoredAt) / 60000));
-          scoreChip.title = mins < 60
-            ? `Updated ${mins}m ago`
-            : `Updated ${Math.round(mins/60)}h ago`;
-        }
-        cardActions.appendChild(scoreChip);
-      }
-
       const upvoteInput = document.createElement("input");
       upvoteInput.type = "number";
       upvoteInput.className = "upvote-input";
       upvoteInput.placeholder = "Upvotes";
-      upvoteInput.title = "Manual override";
+      upvoteInput.title = "Track upvotes";
       if (h.upvotes !== null && h.upvotes !== undefined) upvoteInput.value = h.upvotes;
       upvoteInput.addEventListener("change", async () => {
         const val = upvoteInput.value === "" ? null : parseInt(upvoteInput.value);
@@ -3278,17 +3095,6 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       upvoteInput.addEventListener("click", (e) => e.stopPropagation());
       cardActions.appendChild(upvoteInput);
-
-      if (h.permalink) {
-        const link = document.createElement("a");
-        link.className = "card-link";
-        link.href = h.permalink;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = "View on Reddit ↗";
-        link.addEventListener("click", (e) => e.stopPropagation());
-        cardActions.appendChild(link);
-      }
 
       card.appendChild(meta);
       card.appendChild(textEl);

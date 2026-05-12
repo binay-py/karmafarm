@@ -164,6 +164,52 @@
 
   let loggedInUser = "";
 
+  // ---------- shadow-DOM-aware traversal ----------
+  // Walks light DOM + open shadow roots. Closed shadow roots are inaccessible
+  // by design — nothing we can do, those will be silently skipped.
+  function* deepWalk(root) {
+    const stack = [root];
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node) continue;
+      yield node;
+      if (node.shadowRoot) stack.push(node.shadowRoot);
+      const kids = node.children;
+      if (kids) {
+        // Push in reverse so iteration is in document order
+        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      }
+    }
+  }
+
+  function deepQueryAll(root, predicate) {
+    const out = [];
+    for (const node of deepWalk(root)) {
+      if (predicate(node)) out.push(node);
+    }
+    return out;
+  }
+
+  function isVisible(el) {
+    if (!el) return false;
+    // offsetParent is the cheap signal. Composed elements inside shadow DOM
+    // may have offsetParent=null while being visible (because their host
+    // hides their layout box). Fall back to bounding-rect check.
+    if (el.offsetParent) return true;
+    try {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return true;
+    } catch (_) { /* nothing */ }
+    return false;
+  }
+
+  function btnLabel(b) {
+    if (!b) return "";
+    const txt = (b.textContent || "").trim().toLowerCase();
+    const aria = (b.getAttribute?.("aria-label") || "").toLowerCase();
+    return aria || txt;
+  }
+
   // ---------- page context ----------
   function getPageContext() {
     const url = location.href;
@@ -470,42 +516,45 @@
     const results = [];
     const seen = new Set();
 
-    const allBtns = [...document.querySelectorAll("button")];
+    // Deep walk both light DOM and any open shadow roots. Reddit's
+    // shreddit-composer often hides Cancel/Comment inside an open shadow root.
+    const allBtns = deepQueryAll(document, (n) => n && n.tagName === "BUTTON" && isVisible(n));
+
     for (const btn of allBtns) {
-      if (!btn.offsetParent) continue;
-      const txt = (btn.textContent || "").trim().toLowerCase();
-      const aria = (btn.getAttribute("aria-label") || "").toLowerCase();
-      const looksLikeSubmit =
-        txt === "comment" || txt === "reply" || txt === "submit" ||
-        aria === "comment" || aria === "reply" || aria === "submit";
+      const label = btnLabel(btn);
+      const looksLikeSubmit = label === "comment" || label === "reply" || label === "submit";
       if (!looksLikeSubmit) continue;
 
-      // Walk up a few levels to find an action row that ALSO has a visible Cancel button
-      let row = btn.parentElement;
+      // Walk up a few levels to find an action row that ALSO contains a
+      // visible Cancel button. Cross shadow-root boundaries: when the parent
+      // chain ends at a shadow root, jump to that root's host.
+      let row = btn.parentNode;
       let foundRow = null;
-      for (let i = 0; i < 4 && row; i++) {
-        const cancel = [...row.querySelectorAll("button")].find((b) => {
-          if (!b.offsetParent) return false;
-          const t = (b.textContent || "").trim().toLowerCase();
-          const a = (b.getAttribute("aria-label") || "").toLowerCase();
-          return t === "cancel" || a === "cancel";
-        });
-        if (cancel) { foundRow = row; break; }
-        row = row.parentElement;
+      for (let i = 0; i < 6 && row; i++) {
+        if (row.nodeType !== 1 && row.host) {
+          row = row.host;
+          continue;
+        }
+        const cancel = deepQueryAll(row, (n) => {
+          if (!n || n.tagName !== "BUTTON" || !isVisible(n)) return false;
+          return btnLabel(n) === "cancel";
+        }).find(Boolean);
+        if (cancel && cancel !== btn) { foundRow = row; break; }
+        row = row.parentNode || row.host || null;
       }
       if (!foundRow) continue;
       if (seen.has(foundRow)) continue;
       seen.add(foundRow);
 
-      const composer = btn.closest(
+      const composer = btn.closest?.(
         "shreddit-composer, shreddit-comment-composer, faceplate-form, form, .usertext-edit"
       ) || foundRow;
       results.push({ composer, actionBar: foundRow });
     }
 
-    // Old reddit: usertext-edit form fallback. The .save button is the submit.
+    // Old reddit: usertext-edit form fallback (light DOM, no shadow).
     document.querySelectorAll(".commentarea .usertext-edit form, .commentarea .child .usertext-edit form").forEach((form) => {
-      if (!form.offsetParent) return;
+      if (!isVisible(form)) return;
       const saveBtn = form.querySelector("button[type='submit'], .save");
       const actionBar = saveBtn?.parentElement;
       if (actionBar && !seen.has(actionBar)) {
@@ -522,10 +571,27 @@
     return parentComment ? { kind: "reply", parentComment } : { kind: "comment", parentComment: null };
   }
 
+  // Track shadow roots we've already injected styles into so the trigger
+  // renders correctly when actionBar lives inside open shadow DOM.
+  const injectedShadowRoots = new WeakSet();
+  function ensureStylesIn(node) {
+    let r = node.getRootNode?.();
+    if (!r || r === document) return;
+    if (injectedShadowRoots.has(r)) return;
+    if (!r.appendChild) return;
+    const tpl = document.getElementById(STYLE_ID);
+    if (!tpl) return;
+    const clone = tpl.cloneNode(true);
+    clone.removeAttribute("id");
+    r.appendChild(clone);
+    injectedShadowRoots.add(r);
+  }
+
   function injectComposerTrigger({ composer, actionBar }) {
     if (!composer || !actionBar) return;
     if (actionBar.querySelector(`[${KF_ATTR}]`)) return;
-    if (composer.querySelector(`[${KF_ATTR}][data-kf-composer-injected="1"]`)) return;
+    if (composer.querySelector?.(`[${KF_ATTR}][data-kf-composer-injected="1"]`)) return;
+    ensureStylesIn(actionBar);
 
     const ctx = getPageContext();
     const { kind, parentComment } = classifyComposer(composer);
@@ -715,7 +781,11 @@
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       cleanupStaleTriggers();
-      injectAll();
     }
-  }, 1000);
+    // Retry injection on a slow cadence. The MutationObserver above doesn't
+    // pierce shadow roots, so a Reddit composer that expands entirely inside
+    // a shadow tree may not trigger an observer batch. This retry is a cheap
+    // safety net — every call is idempotent via the data-kf-trigger check.
+    injectAll();
+  }, 1500);
 })();

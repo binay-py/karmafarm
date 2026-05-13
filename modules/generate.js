@@ -649,11 +649,26 @@ export async function handleGenerate({ subreddit, topic, mode, tone, personaId, 
       };
     }
 
-    // Load persona if selected
-    let persona = null;
-    if (personaId) {
-      const { personas = [] } = await chrome.storage.local.get("personas");
-      persona = personas.find((p) => p.id === personaId) || null;
+    // Persona is REQUIRED. Voice authority comes from the picked persona —
+    // without it the generation has no voice signal and would fall back to
+    // generic DEFAULT_VOICE, which is the kind of silent fallback we
+    // explicitly forbid. Reject the call so the UI surfaces the gap.
+    if (!personaId) {
+      return { error: "Pick a persona before generating.", noPersona: true };
+    }
+    const { personas = [] } = await chrome.storage.local.get("personas");
+    const persona = personas.find((p) => p.id === personaId) || null;
+    if (!persona) {
+      return { error: "Selected persona not found. Pick another and try again.", noPersona: true };
+    }
+    // Mood (reaction directive) is required for modes that surface the
+    // persona stance picker — comment + fullpost. Without it the persona
+    // has no specific instruction for THIS reply; we'd silently generate
+    // a generic "in-character" output, which is exactly the fallback
+    // pattern we forbid.
+    const moodRequired = mode === "comment" || mode === "fullpost";
+    if (moodRequired && !reaction) {
+      return { error: "Pick a mood — it's the persona's stance for this reply.", noMood: true };
     }
 
     // Load project + rules for promote flavor
@@ -1016,7 +1031,7 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
     `- Span different angles — don't propose 4 versions of the same person.`,
     ``,
     `For EACH persona, also produce a "styles" array of EXACTLY 4 stances they would use when replying, themed to that persona's voice.`,
-    `  - For "general" personas: the 4 stances are reply attitudes (agreement, humor, curiosity, pushback — themed to voice).`,
+    `  - For "general" personas: the 4 stances cover different reply attitudes (e.g. agreement, humor, curiosity, pushback) but each MUST be themed to the persona's specific voice.`,
     `  - For "promote" personas: the 4 stances are pitch angles. Each carries a "promo" field with one of: "subtle" | "story" | "direct" | "question".`,
     ``,
     `Output a JSON array. Each item:`,
@@ -1037,6 +1052,14 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
     `- persona "name": STRICT MAX 15 characters. No leading "The". 1-2 words. Examples: "SaaS Savant", "Burnout Dev", "Hype Bro", "Skeptic Sara".`,
     `- style "name": MAX 14 characters. 1-2 words. No leading "The". Examples: "Vibe agree", "Dry quip", "Hot take", "Hard pass", "Pitch direct".`,
     `If your first draft of a name exceeds the cap, SHORTEN IT before emitting JSON — never emit a name over the cap.`,
+    ``,
+    `STRICT DIRECTIVE RULE — this is the LLM's actual reply instruction, NOT a label:`,
+    `- style "directive": REQUIRED 1-2 sentences (10-30 words) describing exactly what the reply should do. Tell the LLM what to write, not what category it belongs to.`,
+    `- NEVER emit single-word directives ("curiosity", "agreement", "humor") — those are USELESS as instructions.`,
+    `- Good: "Agree warmly, share your own related experience, end on a question that invites more."`,
+    `- Good: "Pick at one weak claim with a dry quip — don't be mean, just unimpressed."`,
+    `- Good: "Engage like a curious dev — ask one specific clarifying question about their setup."`,
+    `- Bad: "agreement" / "humor" / "asks questions" / "skeptical" — too short, no behavior described.`,
     `Set "promo" on EVERY style for "promote" personas. Omit "promo" entirely on "general" personas' styles.`,
     ``,
     `OUTPUT ONLY the JSON array. No prose, no markdown fences.`,
@@ -1074,7 +1097,11 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
             };
             if (kind === "promote" && PROMO_VALUES.has(st?.promo)) base.promo = st.promo;
             return base;
-          }).filter((st) => st.name && st.directive)
+            // Reject single-word / too-short directives — those are useless
+            // as reply instructions (the LLM gets "curiosity" with no idea
+            // what to actually write). Requires ≥3 words so a real behavior
+            // sentence makes it through.
+          }).filter((st) => st.name && st.directive && st.directive.trim().split(/\s+/).length >= 3)
         : [];
       return {
         name: String(p.name).slice(0, 15),

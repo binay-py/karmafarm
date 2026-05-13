@@ -1310,55 +1310,25 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   animation: pulseGlow 3s infinite;
 }
 
-/* ===== History tab accordions ===== */
-.hist-accordion {
-  margin: 8px 0;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r);
-  overflow: hidden;
-}
-.hist-accordion summary {
+/* Memory tab head — small bar above the profile list: profile count on
+   the left, refresh icon on the right. The tab name is already MEMORY so
+   no nested accordion title is needed. */
+.memory-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
-}
-.hist-accordion summary::-webkit-details-marker { display: none; }
-.hist-accordion summary::before {
-  content: "▸";
-  font-size: 10px;
-  color: var(--text2);
-  transition: transform 0.15s;
-}
-.hist-accordion[open] summary::before { transform: rotate(90deg); }
-.hist-accordion summary:hover { background: var(--accent-bg); }
-.hist-summary-label { flex-shrink: 0; }
-.hist-summary-detail {
-  flex: 1;
-  min-width: 0;
-  font-weight: 400;
+  padding: 6px 4px 8px;
   font-size: 11px;
   color: var(--text2);
+}
+.memory-head-count {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.hist-summary-action {
-  flex-shrink: 0;
-  font-size: 11px;
-  padding: 0 4px;
-}
-.hist-body {
-  padding: 10px 12px 12px;
-  border-top: 1px solid var(--border);
-}
+.memory-head-action { flex-shrink: 0; padding: 2px 4px; }
 
 /* ===== Settings tab ===== */
 .settings-section {

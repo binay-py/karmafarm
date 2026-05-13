@@ -156,28 +156,23 @@
   <!-- ============ History Tab (History + Templates) ============ -->
   <section id="tab-history" class="tab-content">
 
-    <!-- Sub Memory — distilled per-subreddit profiles (collapsed by default,
-         inspection is opt-in; the actual memory still applies invisibly during
-         generation regardless of whether this is open) -->
-    <details class="hist-accordion" id="hist-memory">
-      <summary>
-        <span class="hist-summary-label">Sub Memory</span>
-        <span class="hist-summary-detail" id="hist-memory-detail">0 profiles</span>
-        <button id="sub-memory-refresh-btn" class="link-btn hist-summary-action" title="Re-read profiles" aria-label="Refresh">
-          <!-- Lucide: rotate-cw -->
-          <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-            <path d="M3 3v5h5"/>
-          </svg>
-        </button>
-      </summary>
-      <div class="hist-body">
-        <div id="sub-memory-list"></div>
-        <div id="sub-memory-empty" class="sub-memory-empty" style="display:none;">
-          No sub profiles yet. Generate on a subreddit ~10 times for memory to kick in.
-        </div>
-      </div>
-    </details>
+    <!-- Distilled per-subreddit memory profiles. Visible by default — the
+         tab itself is named MEMORY, no need for a nested accordion header.
+         Memory still applies invisibly during generation regardless. -->
+    <div class="memory-head">
+      <span class="memory-head-count" id="hist-memory-detail">0 profiles</span>
+      <button id="sub-memory-refresh-btn" class="link-btn memory-head-action" title="Re-read profiles" aria-label="Refresh">
+        <!-- Lucide: rotate-cw -->
+        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+          <path d="M3 3v5h5"/>
+        </svg>
+      </button>
+    </div>
+    <div id="sub-memory-list"></div>
+    <div id="sub-memory-empty" class="sub-memory-empty" style="display:none;">
+      No sub profiles yet. Generate on a subreddit ~10 times for memory to kick in.
+    </div>
 
   </section>
 

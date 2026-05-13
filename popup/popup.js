@@ -462,7 +462,13 @@ document.addEventListener("DOMContentLoaded", () => {
           subreddit: subredditInput.value,
           topic: topicInput.value,
           selectedCommentIdx,
-          results: lastDisplayedResults
+          results: lastDisplayedResults,
+          // Persist the bits of lastPageData that drive button-label
+          // choice in displayResults so the SAME buttons re-render on
+          // restore. Without this, restored comment-mode results were
+          // showing "Post to Reddit" instead of Reply/Comment because
+          // displayResults couldn't tell it was a comment-on-post case.
+          hasPostTitle: !!lastPageData?.postTitle,
         }
       });
     } catch (_) { /* storage quota or unavailable — fail silent */ }
@@ -480,15 +486,30 @@ document.addEventListener("DOMContentLoaded", () => {
       const snap = got[STATE_STORAGE_KEY];
       if (!snap || !snap.ts || Date.now() - snap.ts > STATE_TTL_MS) return;
 
-      // Replay mode click so all dependent UI (mode bar, quick reactions,
-      // comment picker visibility) updates the same way a real click does.
-      if (snap.mode && snap.mode !== currentMode) {
-        const btn = document.querySelector(`[data-mode="${snap.mode}"]`);
-        if (btn) btn.click();
+      // Set mode directly — the old "click the mode-bar button" path is
+      // dead since the mode bar was removed. Without this, currentMode
+      // stayed at the default ("titles") on restore and displayResults
+      // rendered "Post to Reddit" buttons in place of Reply/Comment.
+      if (snap.mode) {
+        currentMode = snap.mode;
+        if (snap.mode === "fullpost") {
+          isFullPostMode = true;
+          if (generateBtn) generateBtn.textContent = "Generate Full Post";
+        }
+        try { updateQuickReactionsVisibility?.(); } catch (_) {}
       }
       if (snap.subreddit) subredditInput.value = snap.subreddit;
       if (snap.topic) topicInput.value = snap.topic;
       if (snap.selectedCommentIdx) selectedCommentIdx = snap.selectedCommentIdx;
+
+      // Reconstruct a minimal lastPageData stub so displayResults sees
+      // postTitle truthy for the Comment-on-post branch. The real
+      // lastPageData (with full comments etc.) gets repopulated when the
+      // user hits Reload — until then this stub is enough to render the
+      // correct primary button on each card.
+      if (snap.hasPostTitle && !lastPageData) {
+        lastPageData = { postTitle: "(restored)" };
+      }
 
       if (Array.isArray(snap.results) && snap.results.length) {
         // displayResults rebuilds the cards (with click handlers) from the
@@ -507,6 +528,24 @@ document.addEventListener("DOMContentLoaded", () => {
   async function openExternal(url, target) {
     await snapshotState();
     window.open(url, target || "_blank");
+  }
+
+  // Snapshot on natural popup close too — when the user clicks away or
+  // switches tabs the popup goes hidden without firing openExternal, so
+  // without this hook the state would be lost. visibilitychange fires
+  // on hide; pagehide fires on actual teardown. Belt + braces.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) snapshotState().catch(() => {});
+  });
+  window.addEventListener("pagehide", () => { snapshotState().catch(() => {}); });
+
+  // Force-clear the result snapshot. Called when the user hits Reload —
+  // they want fresh context, the prior results no longer apply.
+  function clearResultsAndSnapshot() {
+    lastDisplayedResults = null;
+    if (resultsList) resultsList.innerHTML = "";
+    if (resultsEl) resultsEl.style.display = "none";
+    clearSnapshot().catch(() => {});
   }
 
   /**
@@ -907,6 +946,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function readPage() {
+    // Reload = fresh context. Toss the prior results + snapshot so the
+    // user isn't staring at stale comments from the previous page after
+    // navigating. Only this path clears — popup close alone preserves.
+    clearResultsAndSnapshot();
     setReadPageState('reading', 'Reading page…');
 
     try {
@@ -1661,11 +1704,14 @@ document.addEventListener("DOMContentLoaded", () => {
       const persona = personas.find((p) => p.id === pickedPersonaId);
       if (!persona) return;
       // No fallback. A persona without exactly 4 styles is malformed —
-      // surface that to the user instead of silently substituting.
+      // either older personas with single-word directives (which the
+      // suggester parser now filters out), or a partial response. Surface
+      // that to the user instead of silently substituting.
       if (!Array.isArray(persona.styles) || persona.styles.length !== 4) {
         if (personaStyleDescEl) {
+          const has = Array.isArray(persona.styles) ? persona.styles.length : 0;
           personaStyleDescEl.textContent =
-            `"${persona.name}" has no stances. Re-run Suggest, or delete + recreate it.`;
+            `"${persona.name}" has ${has} usable stance${has === 1 ? "" : "s"} (need 4). Re-run Suggest — the suggester now generates richer directives.`;
         }
         if (wrap) wrap.style.display = "none";
         return;
@@ -1816,6 +1862,21 @@ document.addEventListener("DOMContentLoaded", () => {
       showError("Type your idea or load a Reddit page for context.");
       return;
     }
+    // Persona is required — voice authority comes from there. UI-level
+    // guard avoids the round-trip; the backend enforces this too.
+    if (!pickedPersonaId) {
+      showError("Pick a persona first — that's the voice for the generation.");
+      return;
+    }
+    // Mood is the persona's stance for THIS generation. It's shown
+    // whenever a persona is picked (any mode that surfaces #quick-reactions:
+    // comment + fullpost). Required so the LLM has a specific reply
+    // directive, not just a generic voice.
+    const moodRequired = currentMode === "comment" || currentMode === "fullpost";
+    if (moodRequired && !selectedReaction) {
+      showError("Pick a mood — it's the persona's stance for this reply.");
+      return;
+    }
 
     // Compose the topic sent to the LLM. User's intent leads (highest
     // signal — "what you want to say"); page context follows as the
@@ -1929,7 +1990,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // Persona picked via the chip row (auto-picked from sub-fit when
     // the popup opens; user can override by clicking another chip).
     const personaId = pickedPersonaId || "";
-    const reaction = currentMode === "comment" ? selectedReaction : null;
+    // Mood applies to any mode that exposes the stance picker (comment + fullpost).
+    const reaction = moodRequired ? selectedReaction : null;
 
     // Store params for regenerate. Save the FULL composed topic (intent +
     // page context) so regenerate produces consistent output even if the
@@ -2062,9 +2124,11 @@ document.addEventListener("DOMContentLoaded", () => {
   // ===== Display Results =====
   function displayResults(results) {
     // Track for snapshotState — Chrome may close the popup at any moment
-    // (e.g. user clicks Post to Reddit) and we want to restore on next open.
-    // Stores either string[] (regular results) or [{_isFullPost, ...}] for
-    // post-mode generations; both shapes are detectable on restore.
+    // (e.g. user clicks away, opens another tab) and we want to restore
+    // on next open. Stores string[] for regular results OR
+    // [{_isFullPost, ...}] for fullpost — both shapes are detectable on
+    // restore. We snapshot at the end of this function (after rendering)
+    // so external-link clicks AND natural popup-close paths both work.
     lastDisplayedResults = results;
 
     // Dispatch fullpost results to dedicated renderer
@@ -2142,11 +2206,20 @@ document.addEventListener("DOMContentLoaded", () => {
       const sub = subredditInput.value.trim().replace(/^r\//, "");
       let primaryBtn = null;
 
-      if (hasSelectedComment && currentMode === "comment") {
+      if (currentMode === "comment" && hasSelectedComment) {
         primaryBtn = mkBtn("Reply", "primary cta-full", async () => {
           primaryBtn.disabled = true;
           primaryBtn.textContent = "...";
           await replyOnReddit(text, primaryBtn);
+        });
+      } else if (currentMode === "comment" && lastPageData?.postTitle) {
+        // No specific comment selected — user is commenting on the POST
+        // itself (Reddit's "Join the conversation" box). Distinct from
+        // "Reply" which targets a specific comment's inline reply field.
+        primaryBtn = mkBtn("Comment", "primary cta-full", async () => {
+          primaryBtn.disabled = true;
+          primaryBtn.textContent = "...";
+          await commentOnPost(text, primaryBtn);
         });
       } else if (currentMode === "titles" && sub) {
         primaryBtn = mkBtn("Post to Reddit", "primary cta-full", async () => {
@@ -2189,6 +2262,12 @@ document.addEventListener("DOMContentLoaded", () => {
       card.appendChild(actions);
       resultsList.appendChild(card);
     });
+
+    // Snapshot immediately — covers the case where the popup closes
+    // naturally (user clicks away, switches tabs) before any external
+    // link is hit. Without this the snapshot was only taken when
+    // openExternal fired, so plain blur lost the results.
+    snapshotState().catch(() => {});
   }
 
   // Lucide "copy" icon — small icon button used as the demoted secondary
@@ -2335,6 +2414,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     card.appendChild(actions);
     resultsList.appendChild(card);
+    // Same snapshot-on-render policy as displayResults — captures the
+    // fullpost state for restore across popup close.
+    snapshotState().catch(() => {});
   }
 
   // ===== Fill Submit Page (inject fullpost into Reddit's create post form) =====
@@ -2798,6 +2880,253 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }, 1000);
     cooldownIntervals.push(intervalId);
+  }
+
+  // ===== Comment on Post =====
+  // Fills the post-level "Join the conversation" composer. Parallels
+  // replyOnReddit but targets the post's own comment box, not a specific
+  // comment's reply field. Subject to the same cooldown + session limits.
+  async function commentOnPost(text, btn) {
+    if (!lastPageData) {
+      showToast("Reload the page first.");
+      btn.textContent = "Comment"; btn.disabled = false;
+      return;
+    }
+    if (sessionReplyCount >= REPLY_HARD_LIMIT) {
+      showToast("Slow down! " + REPLY_HARD_LIMIT + " comments this session. Take a break.");
+      btn.textContent = "Comment"; btn.disabled = false;
+      return;
+    }
+    const cooldown = getReplyCooldownRemaining();
+    if (cooldown > 0) {
+      showToast("Cooldown: wait " + cooldown + "s between submissions.");
+      btn.textContent = cooldown + "s";
+      startCooldownTimer(btn, "Comment");
+      return;
+    }
+    if (sessionReplyCount >= REPLY_WARN_AFTER) {
+      showToast("Careful — " + sessionReplyCount + " posts this session. Space them out!");
+    }
+
+    btn.disabled = true;
+    btn.textContent = "Filling...";
+
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: injectPostComment,
+        args: [text],
+      });
+      const result = results?.[0]?.result;
+      if (result?.success) {
+        btn.textContent = "Filled!";
+        showToast("Comment filled — review and submit on Reddit.");
+        // FILL stamp — same memory plumbing as reply.
+        if (lastPageData?.threadId && lastPageData?.threadPost) {
+          chrome.runtime.sendMessage({
+            type: "memoryMarkFilled",
+            threadId: lastPageData.threadId,
+            post: lastPageData.threadPost,
+            url: tab?.url || lastPageData.threadPost.url || "",
+            userGenerated: text,
+          }).catch(() => {});
+        }
+        lastReplyTime = Date.now();
+        sessionReplyCount++;
+        startCooldownTimer(btn, "Comment");
+      } else {
+        btn.textContent = "Couldn't find composer";
+        showToast(result?.error || "Couldn't find the comment box. Copy + paste manually.");
+        await copyToClipboard(text);
+        setTimeout(() => { btn.textContent = "Comment"; btn.disabled = false; }, 3000);
+      }
+    } catch (e) {
+      btn.textContent = "Failed";
+      showToast("Failed: " + (e?.message || "unknown error"));
+      setTimeout(() => { btn.textContent = "Comment"; btn.disabled = false; }, 3000);
+    }
+  }
+
+  // Injected into the active Reddit tab. Finds the post-level comment
+  // composer ("Join the conversation") and fills it.
+  //
+  // Reddit's structure (from DOM inspection):
+  //   <shreddit-async-loader bundlename="comment_composer">
+  //     #shadow → <faceplate-tracker noun="add_comment_placeholder" action="click">
+  //       #shadow → <comment-composer-host>
+  //         #shadow → <faceplate-tracker noun="add_comment_button" action="view">
+  //           #shadow → <faceplate-textarea-input data-testid="trigger-button"
+  //                                                placeholder="Join the conversation"
+  //                                                size="collapsed">
+  //             #shadow → ... → <textarea id="innerTextArea" style="height: 0px">
+  //
+  // The textarea exists in the DOM even when COLLAPSED (style.height = 0).
+  // Filling it directly leaves the UI unchanged — the user has to click
+  // the trigger surface to actually open the composer. So the fix is:
+  // click the trigger first, THEN find the now-visible editor, THEN fill.
+  function injectPostComment(text) {
+    const isOldReddit = window.location.href.includes("old.reddit.com");
+
+    function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+    // Walk all open shadow roots looking for a match.
+    function walkShadow(root, predicate) {
+      try { if (predicate(root)) return root; } catch (_) {}
+      const children = root.querySelectorAll ? root.querySelectorAll("*") : [];
+      for (const el of children) {
+        try { if (predicate(el)) return el; } catch (_) {}
+        if (el.shadowRoot) {
+          const hit = walkShadow(el.shadowRoot, predicate);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    }
+
+    // The collapsed trigger — the visible "Join the conversation" pill
+    // the user clicks. Identified by data-testid="trigger-button" + the
+    // placeholder text, which is more specific than any single attribute.
+    function findCollapsedTrigger() {
+      return walkShadow(document, (el) => {
+        if (!el.getAttribute) return false;
+        const testid = el.getAttribute("data-testid");
+        const ph = (el.getAttribute("placeholder") || "").toLowerCase();
+        return testid === "trigger-button" && ph.includes("join the conversation");
+      });
+    }
+
+    // Find the real expanded editor — the Lexical rich-text editor that
+    // appears AFTER the trigger is clicked. We deliberately exclude the
+    // trigger's own textarea (id="innerTextArea", inside data-testid=
+    // "trigger-button") — filling that one displays the text as a preview
+    // but Reddit opens a fresh empty composer on click anyway.
+    function isInsideTrigger(el) {
+      // Walk up through shadow boundaries and check for trigger ancestors.
+      let cur = el;
+      while (cur) {
+        if (cur.getAttribute && cur.getAttribute("data-testid") === "trigger-button") return true;
+        cur = cur.parentNode || cur.host || null;
+        if (cur && cur.nodeType === 11) cur = cur.host;  // doc fragment → shadow host
+      }
+      return false;
+    }
+    function findVisibleEditor() {
+      // The Lexical editor — this is what actually goes into the comment.
+      const ce = walkShadow(document, (el) =>
+        el.matches && el.matches("[contenteditable='true'][role='textbox']") &&
+        el.offsetHeight > 0 && !isInsideTrigger(el)
+      );
+      if (ce) return { type: "contenteditable", el: ce };
+
+      // Fallback only — a real textarea outside the trigger.
+      const ta = walkShadow(document, (el) => {
+        if (el.tagName !== "TEXTAREA") return false;
+        if (el.offsetHeight === 0) return false;
+        if (el.id === "innerTextArea") return false;
+        if (isInsideTrigger(el)) return false;
+        const ph = (el.placeholder || "").toLowerCase();
+        return ph.includes("comment") || ph.includes("join") || ph.includes("what are your thoughts");
+      });
+      if (ta) return { type: "textarea", el: ta };
+
+      return null;
+    }
+
+    function clearAndFillEditable(editable, value) {
+      editable.focus();
+      try {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editable);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand && document.execCommand("delete", false);
+      } catch (_) {}
+      if (document.execCommand && document.execCommand("insertText", false, value)) return true;
+      try {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", value);
+        editable.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+        return true;
+      } catch (_) {}
+      return false;
+    }
+
+    function fillTextarea(el, value) {
+      el.focus();
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+      // Wipe first so we never concatenate onto stale content.
+      if (setter) setter.call(el, ""); else el.value = "";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      if (setter) setter.call(el, value); else el.value = value;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }
+
+    async function fill() {
+      if (isOldReddit) {
+        const form = document.querySelector(".commentarea form.usertext.cloneable") ||
+                     document.querySelector(".commentarea form.usertext");
+        const textarea = form?.querySelector("textarea");
+        if (textarea) {
+          textarea.scrollIntoView({ behavior: "smooth", block: "center" });
+          fillTextarea(textarea, text);
+          return { success: true };
+        }
+        return { success: false, error: "Old Reddit composer not found" };
+      }
+
+      // Already expanded? Fill straight away.
+      const pre = findVisibleEditor();
+      if (pre) {
+        pre.el.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (pre.type === "contenteditable") {
+          if (clearAndFillEditable(pre.el, text)) return { success: true };
+        } else {
+          fillTextarea(pre.el, text);
+          return { success: true };
+        }
+      }
+
+      // Need to expand. Find and click the trigger.
+      const trigger = findCollapsedTrigger();
+      if (!trigger) {
+        return { success: false, error: "Couldn't find the 'Join the conversation' box. Scroll the page to the comments section, then try again." };
+      }
+      trigger.scrollIntoView({ behavior: "smooth", block: "center" });
+      // Dispatch a composed MouseEvent so the click crosses shadow root
+      // boundaries to reach the outer faceplate-tracker's click handler
+      // (where Reddit wires the actual expand-to-Lexical-editor behavior).
+      // .click() alone fires a synthetic event that doesn't always pierce
+      // shadow DOMs the way a real user click does.
+      const clickEvt = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: window,
+      });
+      try { trigger.dispatchEvent(clickEvt); } catch (_) {}
+      try { trigger.click(); } catch (_) {}
+
+      // Poll up to ~2s for the expanded editor to materialize.
+      for (let i = 0; i < 20; i++) {
+        await sleep(100);
+        const post = findVisibleEditor();
+        if (!post) continue;
+        post.el.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (post.type === "contenteditable") {
+          if (clearAndFillEditable(post.el, text)) return { success: true };
+        } else {
+          fillTextarea(post.el, text);
+          return { success: true };
+        }
+      }
+      return { success: false, error: "Clicked the comment box but the editor never became visible." };
+    }
+
+    return fill();
   }
 
   // ===== Reply on Reddit =====

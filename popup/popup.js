@@ -1671,27 +1671,31 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
       _stylesByIndex = persona.styles;
-      // Leading placeholder option (value "") so the dropdown reads
-      // "Pick a mood…" until the user actively chooses one.
-      const placeholder = document.createElement("option");
-      placeholder.value = "";
-      placeholder.textContent = "Pick a mood…";
-      personaStyleSelectEl.appendChild(placeholder);
+      // Only real moods go in the option set. The "Pick a mood…" hint is
+      // surfaced by the kf-select trigger's placeholder attribute (set via
+      // data-placeholder on the underlying select), not as a clickable
+      // option — picking a placeholder would fire generation on stance 0.
       persona.styles.forEach((s, i) => {
         const opt = document.createElement("option");
         opt.value = String(i);
         opt.textContent = s.name || `Mood ${i + 1}`;
         personaStyleSelectEl.appendChild(opt);
       });
-      personaStyleSelectEl.value = "";
+      // Force unselected state so the trigger shows the placeholder text
+      // rather than auto-selecting the first option.
+      personaStyleSelectEl.selectedIndex = -1;
       refreshSelect(personaStyleSelectEl);
     });
   }
 
   // Change handler — selecting a mood IS the trigger (preserves the prior
-  // chip-click behavior; just dropdown UI instead of buttons).
+  // chip-click behavior; just dropdown UI instead of buttons). Explicitly
+  // reject empty/missing values: Number("") evaluates to 0 (NOT NaN), so
+  // without the early-out a stale placeholder pick would fire stance 0.
   personaStyleSelectEl?.addEventListener("change", async () => {
-    const idx = Number(personaStyleSelectEl.value);
+    const rawValue = personaStyleSelectEl.value;
+    if (rawValue === "" || rawValue == null) return;
+    const idx = Number(rawValue);
     if (!Number.isFinite(idx) || idx < 0 || idx >= _stylesByIndex.length) return;
     const s = _stylesByIndex[idx];
     if (!s) return;

@@ -1,4 +1,254 @@
 document.addEventListener("DOMContentLoaded", () => {
+  // ===== Reusable custom dropdown =====
+  // Wraps a native <select> with a UI-matched trigger + menu. The native
+  // select stays in the DOM (hidden) as the source of truth so callsites
+  // that read .value / .addEventListener("change", ...) keep working.
+  // Call enhanceSelect(selectEl) once; call refreshSelect(selectEl)
+  // whenever the option set changes (after dynamic re-population).
+  // Reusable combobox: hides the native <select>, replaces its trigger
+  // with an <input> that acts as BOTH the label of the currently-selected
+  // option (when closed) and the search filter (when open). Click/focus
+  // to open, type to filter, click an option to select.
+  function enhanceSelect(selectEl) {
+    if (!selectEl || selectEl.dataset.kfEnhanced === "1") return;
+    selectEl.dataset.kfEnhanced = "1";
+
+    const wrap = document.createElement("div");
+    wrap.className = "kf-select-wrap";
+    selectEl.parentNode.insertBefore(wrap, selectEl);
+    wrap.appendChild(selectEl);
+    selectEl.classList.add("kf-select-native");
+
+    const trigger = document.createElement("input");
+    trigger.type = "text";
+    trigger.className = "kf-select-trigger";
+    trigger.setAttribute("role", "combobox");
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.setAttribute("autocomplete", "off");
+    trigger.setAttribute("spellcheck", "false");
+    trigger.setAttribute("readonly", "");   // editable only while the menu is open
+    wrap.appendChild(trigger);
+
+    const chevron = document.createElement("span");
+    chevron.className = "kf-select-chevron";
+    chevron.textContent = "▾";
+    chevron.setAttribute("aria-hidden", "true");
+    wrap.appendChild(chevron);
+
+    const menu = document.createElement("ul");
+    menu.className = "kf-select-menu";
+    menu.setAttribute("role", "listbox");
+    menu.hidden = true;
+    wrap.appendChild(menu);
+
+    let optionsContainer = null;
+
+    function currentLabel() {
+      return selectEl.options[selectEl.selectedIndex]?.textContent || "";
+    }
+
+    function render() {
+      // Reset trigger to the current option's label whenever the model
+      // changes from outside (refreshSelect, change event, etc.).
+      // The `data-placeholder` attribute on the underlying <select>
+      // drives the empty-state text shown when nothing is selected.
+      trigger.placeholder = selectEl.getAttribute("data-placeholder") || "";
+      if (!wrap.classList.contains("open")) {
+        trigger.value = currentLabel();
+      }
+      menu.innerHTML = "";
+      optionsContainer = document.createElement("div");
+      optionsContainer.className = "kf-select-options";
+      menu.appendChild(optionsContainer);
+
+      const current = selectEl.value;
+      for (const opt of selectEl.options) {
+        const li = document.createElement("li");
+        li.className = "kf-select-option";
+        li.setAttribute("role", "option");
+        li.setAttribute("data-value", opt.value);
+        li.setAttribute("tabindex", "-1");
+        if (opt.value === current) li.setAttribute("aria-selected", "true");
+        const text = document.createElement("span");
+        text.className = "kf-select-option-text";
+        text.textContent = opt.textContent;
+        li.appendChild(text);
+        // If the underlying <option> carries a data-kf-kind hint, render
+        // a small badge so the user sees "promoter" / "default" in plain
+        // text — the 🎯 icon alone is too cryptic on its own.
+        const kfKind = opt.getAttribute("data-kf-kind");
+        if (kfKind) {
+          const badge = document.createElement("span");
+          badge.className = "kf-select-option-badge kf-kind-" + kfKind;
+          badge.textContent = kfKind === "promote" ? "promoter"
+            : kfKind === "default" ? "default" : kfKind;
+          li.appendChild(badge);
+        }
+        // mousedown (not click) so we fire BEFORE the trigger's blur
+        // handler closes the menu and discards the input's filter text.
+        li.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          pick(opt.value);
+        });
+        // Keyboard navigation when focus is on the option list.
+        li.addEventListener("keydown", (e) => {
+          const visible = Array.from(optionsContainer.querySelectorAll(".kf-select-option:not([hidden])"));
+          const i = visible.indexOf(li);
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            visible[(i + 1) % visible.length]?.focus();
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            visible[(i - 1 + visible.length) % visible.length]?.focus();
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            visible[0]?.focus();
+          } else if (e.key === "End") {
+            e.preventDefault();
+            visible[visible.length - 1]?.focus();
+          } else if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            pick(opt.value);
+            trigger.blur();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            close();
+            trigger.focus();
+          } else if (e.key === "Tab") {
+            close();
+          }
+        });
+        optionsContainer.appendChild(li);
+      }
+    }
+
+    function pick(value) {
+      if (selectEl.value !== value) {
+        selectEl.value = value;
+        selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      trigger.value = currentLabel();
+      close();
+      // Drop focus so the next click re-fires the focus event and reopens
+      // cleanly; without this, the user has to click off then back on.
+      trigger.blur();
+    }
+
+    function applyFilter(q) {
+      if (!optionsContainer) return;
+      const needle = String(q || "").toLowerCase().trim();
+      const items = Array.from(optionsContainer.querySelectorAll(".kf-select-option"));
+
+      if (!needle) {
+        // No query — restore everything visible in original order.
+        items.forEach((li, i) => { li.hidden = false; li.dataset.kfOrder = String(i); });
+        items.sort((a, b) => Number(a.dataset.kfOrder) - Number(b.dataset.kfOrder));
+        items.forEach((li) => optionsContainer.appendChild(li));
+        return;
+      }
+
+      // Score each option: starts-with > word-start > substring > no match.
+      const scored = items.map((li, i) => {
+        const txt = li.textContent.toLowerCase();
+        const idx = txt.indexOf(needle);
+        if (idx === -1) return { li, score: -1, orig: i };
+        let score = 0;
+        if (idx === 0) score = 3;
+        else if (/\s/.test(txt[idx - 1] || "")) score = 2;
+        else score = 1;
+        return { li, score, orig: i };
+      });
+
+      scored.sort((a, b) => {
+        if (a.score !== b.score) return b.score - a.score;   // higher score first
+        return a.orig - b.orig;                              // stable tie-break
+      });
+
+      // Hide non-matches, re-append matches in scored order.
+      for (const { li, score } of scored) {
+        li.hidden = score < 0;
+        if (!li.hidden) optionsContainer.appendChild(li);
+      }
+    }
+
+    function open() {
+      if (selectEl.disabled) return;
+      wrap.classList.add("open");
+      menu.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+      // Become editable so user can type to filter.
+      trigger.removeAttribute("readonly");
+      render();
+      // Select-all so user can immediately type to replace, OR keep typing
+      // to refine. Defer so the focus event doesn't fight with the click.
+      setTimeout(() => trigger.select(), 0);
+      setTimeout(() => document.addEventListener("mousedown", onOutsideClick), 0);
+    }
+    function close() {
+      wrap.classList.remove("open");
+      menu.hidden = true;
+      trigger.setAttribute("aria-expanded", "false");
+      // Restore the trigger to the selected label (discards any unsubmitted filter text)
+      // and lock it back to a display-only state.
+      trigger.value = currentLabel();
+      trigger.setAttribute("readonly", "");
+      document.removeEventListener("mousedown", onOutsideClick);
+    }
+    function onOutsideClick(e) {
+      if (!wrap.contains(e.target)) close();
+    }
+
+    trigger.addEventListener("focus", () => { if (menu.hidden) open(); });
+    trigger.addEventListener("mousedown", (e) => {
+      // Toggle/open on direct click. Two distinct cases when the trigger
+      // is ALREADY focused (focus event won't refire):
+      //   - menu open  → close (second click = collapse)
+      //   - menu closed → open (focus event won't fire to do it for us)
+      if (document.activeElement === trigger) {
+        if (!menu.hidden) {
+          e.preventDefault();
+          close();
+        } else {
+          open();
+        }
+      }
+      // If not focused, the focus event after this click handles open().
+    });
+    trigger.addEventListener("input", () => applyFilter(trigger.value));
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); trigger.blur(); }
+      if (e.key === "Enter") {
+        const first = optionsContainer?.querySelector(".kf-select-option:not([hidden])");
+        if (first) { e.preventDefault(); pick(first.getAttribute("data-value")); trigger.blur(); }
+      }
+      if (e.key === "ArrowDown") {
+        const first = optionsContainer?.querySelector(".kf-select-option:not([hidden])");
+        first?.focus();
+        e.preventDefault();
+      }
+      if (e.key === "ArrowUp") {
+        const visible = optionsContainer?.querySelectorAll(".kf-select-option:not([hidden])");
+        const last = visible?.[visible.length - 1];
+        last?.focus();
+        e.preventDefault();
+      }
+    });
+    selectEl.addEventListener("change", render);
+
+    new MutationObserver(() => {
+      trigger.disabled = selectEl.disabled;
+      render();
+    }).observe(selectEl, { attributes: true, attributeFilter: ["disabled"] });
+
+    render();
+    selectEl._kfRender = render;
+  }
+
+  function refreshSelect(selectEl) {
+    if (selectEl && typeof selectEl._kfRender === "function") selectEl._kfRender();
+  }
+
   // ===== DOM refs =====
   const tabBtns = document.querySelectorAll(".tab-btn");
   const tabContents = document.querySelectorAll(".tab-content");
@@ -6,6 +256,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const generateBtn = document.getElementById("generate-btn");
   const subredditInput = document.getElementById("subreddit");
   const topicInput = document.getElementById("topic");
+  // User's free-form intent — separate from the auto-scraped page context
+  // that lives in #topic. Default empty; user types what they want to say.
+  const userIntentInput = document.getElementById("user-intent");
   const loadingEl = document.getElementById("loading");
   const resultsEl = document.getElementById("results");
   const resultsList = document.getElementById("results-list");
@@ -13,8 +266,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const darkToggle = document.getElementById("dark-mode-toggle");
   const iconSun = darkToggle?.querySelector(".icon-sun");
   const iconMoon = darkToggle?.querySelector(".icon-moon");
-  const templatesEmpty = document.getElementById("templates-empty");
-  const templatesList = document.getElementById("templates-list");
   const toastEl = document.getElementById("toast");
 
   const readPageBtn = document.getElementById("read-page-btn");
@@ -27,22 +278,34 @@ document.addEventListener("DOMContentLoaded", () => {
   // Auto-detected OP status (no manual toggle)
   let isUserOP = false;
 
-  const toneSelect = document.getElementById("tone-select");
-  const personaSelect = document.getElementById("persona-select");
-  const bulkToggle = document.getElementById("bulk-toggle");
-  const bulkHint = document.getElementById("bulk-hint");
+  // Tone, persona, and bulk-mode dropdowns were removed in favor of
+  // memory-driven inference (tone from sub profile) and crossPost for
+  // multi-sub flows. The variables below are stubs so older callsites
+  // keep working without per-call refactors.
+  const toneSelect = null;
+  const personaSelect = null;
+  const bulkToggle = null;
+  const bulkHint = null;
   const quickReactions = document.getElementById("quick-reactions");
-  const reactionBtns = document.querySelectorAll(".reaction-btn");
+  const personaSelectEl = document.getElementById("persona-select");
+  const personaDescEl = document.getElementById("persona-desc");
+  const personaStyleSelectEl = document.getElementById("persona-style-select");
+  const personaStyleDescEl = document.getElementById("persona-style-desc");
+  enhanceSelect(personaSelectEl);
+  enhanceSelect(personaStyleSelectEl);
+
+  // The picked persona drives both the voice (sent as personaId to the
+  // generate handler) AND the style chip set shown below. Empty = none picked.
+  let pickedPersonaId = "";
   const rulesWarning = document.getElementById("subreddit-rules-warning");
   const rulesText = document.getElementById("subreddit-rules-text");
-  const regenRow = document.getElementById("regen-row");
-  const regenBtn = document.getElementById("regen-btn");
-  const refineInput = document.getElementById("refine-input");
-  const refineBtn = document.getElementById("refine-btn");
+  // regen/refine row removed — composer drives both flows.
+  const regenRow = null;
+  const regenBtn = null;
+  const refineInput = null;
+  const refineBtn = null;
   const crossPostBtn = document.getElementById("cross-post-btn");
   const crossPostResults = document.getElementById("cross-post-results");
-  const advancedToggle = document.getElementById("advanced-toggle");
-  const advancedOptions = document.getElementById("advanced-options");
 
   // Premium DOM refs
   const proBadge = document.getElementById("pro-badge");
@@ -93,18 +356,16 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   })();
 
-  // ===== Improvement #6: Quick Settings in Popup =====
+  // ===== Settings (now in-popup) =====
+  // Settings is a tab now — clicking the header cog jumps to it instead
+  // of opening the legacy options page.
   const settingsBtn = document.getElementById("settings-btn");
   if (settingsBtn) settingsBtn.addEventListener("click", () => {
-    chrome.runtime.openOptionsPage();
+    const btn = document.querySelector('[data-tab="settings"]');
+    if (btn) btn.click();
   });
 
-  // Advanced options toggle
-  advancedToggle?.addEventListener("click", () => {
-    const open = advancedOptions.style.display !== "none";
-    advancedOptions.style.display = open ? "none" : "block";
-    advancedToggle.classList.toggle("open", !open);
-  });
+  // Options accordion removed — the container is always inline now.
 
   // ===== Premium: Load status on startup =====
   async function loadPremiumStatus() {
@@ -155,8 +416,9 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   if (upgradeModalSettings) upgradeModalSettings.addEventListener("click", () => {
-    chrome.runtime.openOptionsPage();
     upgradeModal.style.display = "none";
+    const btn = document.querySelector('[data-tab="settings"]');
+    if (btn) btn.click();
   });
 
   if (upgradeModal) upgradeModal.addEventListener("click", (e) => {
@@ -170,6 +432,124 @@ document.addEventListener("DOMContentLoaded", () => {
   let isFullPostMode = false;
   let lastPageData = null;
   let selectedCommentIdx = "";
+  // Tracks the last array of strings handed to displayResults so we can
+  // re-render the results after a popup-state restore (see snapshotState
+  // / restoreState below). Cleared when generating fresh results.
+  let lastDisplayedResults = null;
+
+  // ===== Popup-state persistence =====
+  //
+  // Chrome closes the popup whenever a tab opens — so clicking "Post to
+  // Reddit" (or any external link) wipes the generated results, the picked
+  // comment, the mode, etc. We sidestep that by snapshotting state to
+  // chrome.storage.session right before any window.open call, and
+  // restoring on the next popup boot.
+  //
+  // Stale snapshots are ignored after 30 minutes so users don't see
+  // surprising "old" content if they reopen the popup tomorrow.
+  const STATE_STORAGE_KEY = "kf_popup_session_state";
+  const STATE_TTL_MS = 30 * 60 * 1000;
+
+  async function snapshotState() {
+    // Prefer session storage (auto-clears with the browser); fall back to
+    // local if the runtime doesn't expose session.
+    const store = chrome.storage.session || chrome.storage.local;
+    try {
+      await store.set({
+        [STATE_STORAGE_KEY]: {
+          ts: Date.now(),
+          mode: currentMode,
+          subreddit: subredditInput.value,
+          topic: topicInput.value,
+          selectedCommentIdx,
+          results: lastDisplayedResults
+        }
+      });
+    } catch (_) { /* storage quota or unavailable — fail silent */ }
+  }
+
+  async function clearSnapshot() {
+    const store = chrome.storage.session || chrome.storage.local;
+    try { await store.remove(STATE_STORAGE_KEY); } catch (_) { /* */ }
+  }
+
+  async function restoreState() {
+    const store = chrome.storage.session || chrome.storage.local;
+    try {
+      const got = await store.get(STATE_STORAGE_KEY);
+      const snap = got[STATE_STORAGE_KEY];
+      if (!snap || !snap.ts || Date.now() - snap.ts > STATE_TTL_MS) return;
+
+      // Replay mode click so all dependent UI (mode bar, quick reactions,
+      // comment picker visibility) updates the same way a real click does.
+      if (snap.mode && snap.mode !== currentMode) {
+        const btn = document.querySelector(`[data-mode="${snap.mode}"]`);
+        if (btn) btn.click();
+      }
+      if (snap.subreddit) subredditInput.value = snap.subreddit;
+      if (snap.topic) topicInput.value = snap.topic;
+      if (snap.selectedCommentIdx) selectedCommentIdx = snap.selectedCommentIdx;
+
+      if (Array.isArray(snap.results) && snap.results.length) {
+        // displayResults rebuilds the cards (with click handlers) from the
+        // raw strings — so restoring a snapshot is the same code path as a
+        // fresh generation.
+        displayResults(snap.results);
+      }
+    } catch (_) { /* corrupted snapshot — ignore */ }
+  }
+
+  /**
+   * Wrap window.open so popup state is captured before the new tab opens
+   * (and the popup gets closed by Chrome). All in-popup "Post to Reddit"
+   * / "Where else to post" / settings links route through this.
+   */
+  async function openExternal(url, target) {
+    await snapshotState();
+    window.open(url, target || "_blank");
+  }
+
+  /**
+   * Write a pending-paste record that background.js reads when the Reddit
+   * submit tab finishes loading. background then injects the title/body
+   * into the right fields and clears this key. 5-min TTL on the server side.
+   */
+  async function stashPendingPaste(payload) {
+    const store = chrome.storage.session || chrome.storage.local;
+    try {
+      await store.set({
+        kf_pending_paste: { ...payload, ts: Date.now() }
+      });
+    } catch (_) { /* storage full / unavailable — paste falls back to clipboard */ }
+  }
+
+  /**
+   * If the active tab is already on `/r/<sub>/submit...` for the target
+   * subreddit, fill THAT tab in place instead of opening a duplicate.
+   * Returns true when handled inline; false otherwise so the caller can
+   * fall back to opening a new tab.
+   */
+  async function tryFillCurrentSubmit(sub, payload) {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.url || !tab.id) return false;
+      const submitRe = new RegExp(
+        "^https://(www\\.|old\\.|new\\.|sh\\.)?reddit\\.com/r/" +
+          sub.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&") +
+          "/submit(?:[/?#]|$)",
+        "i"
+      );
+      if (!submitRe.test(tab.url)) return false;
+      const resp = await chrome.runtime.sendMessage({
+        type: "fillCurrentSubmit",
+        tabId: tab.id,
+        payload
+      });
+      return !!resp?.success;
+    } catch (_) {
+      return false;
+    }
+  }
   let commentsExpanded = false;
   let lastGenParams = null;
   let selectedReaction = null;
@@ -215,90 +595,6 @@ document.addEventListener("DOMContentLoaded", () => {
     movies: "Tag spoilers. No piracy links. Discussion posts must have substance beyond 'I liked it'.",
     music: "Follow title format: Artist -- Title [genre] (year). No Spotify/YouTube playlists.",
     books: "No piracy links. Spoilers must be tagged. Recommendation requests go in weekly thread.",
-  };
-
-  // ===== Feature #3: Best Time to Post (EST data) =====
-  // Peak times in EST (UTC-5). Based on Reddit traffic analysis — most US-heavy subs peak 6-10AM EST.
-  // Source patterns: posts in /new at these times get most upvotes over 24h.
-  // Times auto-convert to user's local timezone.
-  const PEAK_TIMES = {
-    // Major defaults (researched via Reddit post analysis tools)
-    askreddit: { best: [6, 8], worst: [22, 1], note: "Post before US wakes up — catches the rising queue" },
-    funny: { best: [6, 8], worst: [1, 4], note: "US morning scroll gets you into Hot by afternoon" },
-    pics: { best: [6, 8], worst: [1, 3], note: "Visual content catches US morning browsers" },
-    todayilearned: { best: [5, 7], worst: [23, 2], note: "Very early EST — less competition in /new" },
-    gaming: { best: [7, 9], worst: [2, 5], note: "Before US gamers start their day" },
-    worldnews: { best: [5, 7], worst: [22, 1], note: "Catches EU afternoon + US morning overlap" },
-    news: { best: [6, 8], worst: [0, 3], note: "Aligns with US morning news cycle" },
-    science: { best: [5, 7], worst: [22, 1], note: "Early EST for global academic audience" },
-    technology: { best: [7, 9], worst: [1, 4], note: "US tech workers start browsing" },
-    memes: { best: [7, 9], worst: [2, 5], note: "Catch the morning procrastination wave" },
-    aww: { best: [6, 8], worst: [0, 3], note: "Morning feel-good content does best" },
-    showerthoughts: { best: [5, 7], worst: [23, 2], note: "Less /new competition early EST" },
-    movies: { best: [8, 10], worst: [2, 5], note: "Discussion picks up mid-morning US" },
-    music: { best: [7, 9], worst: [2, 5], note: "US morning commute listening crowd" },
-    books: { best: [6, 8], worst: [1, 4], note: "Morning readers checking in" },
-    dataisbeautiful: { best: [7, 9], worst: [0, 3], note: "US work hours — data crowd online" },
-    explainlikeimfive: { best: [5, 7], worst: [22, 1], note: "Early EST for less /new competition" },
-    lifeprotips: { best: [6, 8], worst: [23, 2], note: "Morning self-improvement browsing" },
-    unpopularopinion: { best: [7, 9], worst: [2, 5], note: "Debate energy peaks US mid-morning" },
-    programming: { best: [7, 9], worst: [2, 5], note: "US devs browse before/during work" },
-    // Tech & dev
-    webdev: { best: [7, 9], worst: [2, 5], note: "US developer work hours" },
-    learnprogramming: { best: [6, 8], worst: [1, 4], note: "Catches US students + working learners" },
-    javascript: { best: [7, 9], worst: [2, 5], note: "US/EU developer overlap hours" },
-    python: { best: [7, 9], worst: [1, 4], note: "Global dev audience, US morning peak" },
-    reactjs: { best: [7, 9], worst: [2, 5], note: "Frontend devs during US work hours" },
-    node: { best: [7, 9], worst: [2, 5], note: "Backend devs US work hours" },
-    cscareerquestions: { best: [6, 8], worst: [0, 3], note: "Career posts before US work day" },
-    experienceddevs: { best: [7, 9], worst: [2, 5], note: "Senior devs during US work hours" },
-    machinelearning: { best: [7, 9], worst: [1, 4], note: "Researchers US/EU overlap" },
-    artificial: { best: [7, 9], worst: [1, 4], note: "AI community US morning" },
-    linux: { best: [7, 9], worst: [1, 4], note: "Global tech crowd, US peak" },
-    android: { best: [7, 9], worst: [2, 5], note: "Mobile dev US work hours" },
-    apple: { best: [7, 9], worst: [2, 5], note: "Apple community US hours" },
-    iphone: { best: [7, 9], worst: [2, 5], note: "Consumer tech US daytime" },
-    buildapc: { best: [8, 10], worst: [2, 5], note: "PC enthusiasts US mid-morning" },
-    pcmasterrace: { best: [8, 10], worst: [2, 5], note: "PC gamers US morning/lunch" },
-    // Finance & crypto
-    wallstreetbets: { best: [6, 8], worst: [22, 1], note: "Pre-market hours — max hype" },
-    cryptocurrency: { best: [6, 8], worst: [2, 5], note: "24/7 market but US morning dominates" },
-    bitcoin: { best: [6, 8], worst: [2, 5], note: "US morning market discussion" },
-    personalfinance: { best: [6, 8], worst: [23, 2], note: "US morning financial planning" },
-    stocks: { best: [6, 8], worst: [22, 1], note: "Pre-market and market open hours" },
-    investing: { best: [6, 8], worst: [23, 2], note: "US morning market hours" },
-    // Lifestyle & entertainment
-    fitness: { best: [5, 7], worst: [22, 1], note: "Early risers and gym crowd" },
-    loseit: { best: [5, 7], worst: [22, 1], note: "Morning motivation crowd" },
-    food: { best: [8, 10], worst: [2, 5], note: "US mid-morning food browsing" },
-    cooking: { best: [8, 10], worst: [2, 5], note: "Meal planning US daytime" },
-    relationships: { best: [6, 8], worst: [0, 3], note: "US morning emotional posts" },
-    relationship_advice: { best: [6, 8], worst: [0, 3], note: "US morning advice seeking" },
-    amitheasshole: { best: [6, 8], worst: [0, 3], note: "Catches US morning drama readers" },
-    tifu: { best: [6, 8], worst: [1, 4], note: "US morning story consumption" },
-    nosleep: { best: [18, 20], worst: [6, 9], note: "Horror peaks US evening/night" },
-    writingprompts: { best: [7, 9], worst: [2, 5], note: "US creative writing hours" },
-    changemyview: { best: [7, 9], worst: [1, 4], note: "US debate hours" },
-    outoftheloop: { best: [7, 9], worst: [1, 4], note: "US catching-up hours" },
-    diy: { best: [7, 9], worst: [1, 4], note: "Weekend warriors browse US morning" },
-    // Sports
-    nba: { best: [9, 11], worst: [3, 6], note: "Post-game discussion US timezone" },
-    nfl: { best: [9, 11], worst: [3, 6], note: "US sports discussion hours" },
-    soccer: { best: [5, 7], worst: [22, 1], note: "EU match times + US morning" },
-    formula1: { best: [5, 7], worst: [22, 1], note: "EU race times overlap" },
-    // India & South Asia (audience is mostly IST — peak is IST evening 7-10PM = EST 8:30AM-11:30AM)
-    india: { best: [8, 11], worst: [16, 19], note: "IST evening (7-10PM) — most active hours" },
-    indiasocial: { best: [8, 11], worst: [16, 19], note: "IST evening peak engagement" },
-    bollywood: { best: [8, 11], worst: [16, 19], note: "IST evening entertainment browsing" },
-    indiangaming: { best: [9, 12], worst: [16, 19], note: "IST late evening gaming hours" },
-    developersindia: { best: [8, 11], worst: [16, 19], note: "IST evening after work hours" },
-    bangalore: { best: [8, 11], worst: [16, 19], note: "IST evening — IT crowd off work" },
-    mumbai: { best: [8, 11], worst: [16, 19], note: "IST evening local engagement" },
-    delhi: { best: [8, 11], worst: [16, 19], note: "IST evening local engagement" },
-    jeeneetards: { best: [11, 14], worst: [0, 4], note: "IST 9PM-midnight — students post after study" },
-    indianteenagers: { best: [11, 14], worst: [0, 4], note: "IST 9PM-midnight — after school/tuition" },
-    nepal: { best: [8, 11], worst: [16, 19], note: "NPT evening overlap with IST crowd" },
-    collegeadmissions: { best: [6, 8], worst: [1, 4], note: "US morning student anxiety hours" },
   };
 
   // ===== Feature #6: AI Detection Score =====
@@ -541,88 +837,83 @@ document.addEventListener("DOMContentLoaded", () => {
     return types.length > 0 ? types : ["general"];
   }
 
-  // ===== Reply Tracker =====
-  let repliedCommentKeys = new Set();
-  (async () => {
-    const { repliedComments = [] } = await chrome.storage.local.get("repliedComments");
-    repliedCommentKeys = new Set(repliedComments);
-  })();
-
-  function getCommentKey(comment, subreddit) {
-    return (subreddit || "") + "::" + (comment.author || "") + "::" + (comment.text || "").slice(0, 80);
-  }
-
-  async function markCommentReplied(comment, subreddit) {
-    const key = getCommentKey(comment, subreddit);
-    repliedCommentKeys.add(key);
-    const { repliedComments = [] } = await chrome.storage.local.get("repliedComments");
-    repliedComments.push(key);
-    // Cap at 2000
-    if (repliedComments.length > 2000) repliedComments.splice(0, repliedComments.length - 2000);
-    await chrome.storage.local.set({ repliedComments });
-  }
-
-  // ===== Favorite Subreddits =====
-  const favSubsContainer = document.getElementById("fav-subs");
-  const favSubBtn = document.getElementById("fav-sub-btn");
-
-  async function loadFavSubs() {
-    const { favSubreddits = [] } = await chrome.storage.local.get("favSubreddits");
-    favSubsContainer.innerHTML = "";
-    if (favSubreddits.length === 0) {
-      favSubsContainer.style.display = "none";
-      return;
-    }
-    favSubsContainer.style.display = "flex";
-    favSubreddits.forEach((sub) => {
-      const chip = document.createElement("button");
-      chip.className = "fav-sub-chip";
-      chip.textContent = "r/" + sub;
-      chip.addEventListener("click", () => {
-        subredditInput.value = sub;
-        checkSubredditRules();
-      });
-      // Right-click to remove
-      chip.addEventListener("contextmenu", async (e) => {
-        e.preventDefault();
-        const { favSubreddits: current = [] } = await chrome.storage.local.get("favSubreddits");
-        const updated = current.filter((s) => s !== sub);
-        await chrome.storage.local.set({ favSubreddits: updated });
-        showToast("Removed r/" + sub);
-        loadFavSubs();
-      });
-      chip.title = "Click to use, right-click to remove";
-      favSubsContainer.appendChild(chip);
-    });
-  }
-  loadFavSubs();
-
-  favSubBtn?.addEventListener("click", async () => {
-    const sub = subredditInput.value.trim().replace(/^r\//, "");
-    if (!sub) { showToast("Enter a subreddit first."); return; }
-    const { favSubreddits = [] } = await chrome.storage.local.get("favSubreddits");
-    if (favSubreddits.includes(sub)) { showToast("Already in favorites."); return; }
-    favSubreddits.push(sub);
-    await chrome.storage.local.set({ favSubreddits });
-    showToast("Added r/" + sub + " to favorites!");
-    loadFavSubs();
-  });
-
   // ===== Read Page (extracted into reusable function) =====
   const readPageText = document.getElementById("read-page-text");
 
+  /**
+   * Apply a state to the header read-page icon button.
+   * @param {'idle'|'reading'|'loaded'|'errored'|'not-reddit'} state
+   * @param {string} label - sr-only label + tooltip text
+   * @param {string} [status] - optional secondary line in the tooltip
+   */
+  function setReadPageState(state, label, status) {
+    if (!readPageBtn) return;
+    const stateClass = state === 'idle' ? '' : ` ${state}`;
+    readPageBtn.className = `header-btn header-btn--read${stateClass}`;
+    readPageBtn.disabled = state === 'reading';
+    if (readPageText) readPageText.textContent = label;
+    readPageStatus.hidden = state !== 'loaded' && state !== 'errored';
+    // The dot is a 7x7 pure-visual indicator; the status string lives in
+    // the tooltip / aria-label below. Don't write it into the dot — even
+    // with overflow:hidden it can leak if a future CSS change drops it.
+    const tip = status ? `${label} — ${status}` : label;
+    readPageBtn.title = tip;
+    readPageBtn.setAttribute('aria-label', tip);
+  }
+
+  /**
+   * Enable / disable mode buttons based on what's actually doable on the
+   * current page. Rules:
+   *   · Comment mode requires a discussion (allComments > 0) AND not on a
+   *     submit page (where you're creating, not replying).
+   *   · On a submit page, Titles + Post are the relevant choices.
+   *   · Off-Reddit / subreddit listings: Titles + Post; Comment disabled.
+   * If the active mode just became unavailable, auto-fall back to Post.
+   */
+  function applyModeAvailability(data) {
+    const commentBtn = document.querySelector('[data-mode="comment"]');
+    if (!commentBtn) return;
+
+    const hasDiscussion = !!(data?.allComments && data.allComments.length > 0);
+    const onSubmit = !!(data?.isSubmitPage || data?.isSubredditLanding);
+    const commentAvailable = hasDiscussion && !onSubmit;
+
+    if (commentAvailable) {
+      commentBtn.disabled = false;
+      commentBtn.style.opacity = "";
+      commentBtn.style.pointerEvents = "";
+      commentBtn.removeAttribute("title");
+    } else {
+      commentBtn.disabled = true;
+      commentBtn.style.opacity = "0.4";
+      commentBtn.style.pointerEvents = "none";
+      commentBtn.title = onSubmit
+        ? "On a submit page — Comment mode isn't applicable here."
+        : "No comment thread on this page.";
+
+      // Currently in Comment mode but it's no longer available — switch
+      // to Post so the user isn't stuck staring at quick-reaction buttons
+      // for nothing to reply to.
+      if (currentMode === "comment") {
+        const postBtn = document.querySelector('[data-mode="post"]');
+        if (postBtn) {
+          modeBtns.forEach((b) => b.classList.remove("active"));
+          postBtn.classList.add("active");
+          currentMode = "post";
+          updateQuickReactionsVisibility?.();
+        }
+      }
+    }
+  }
+
   async function readPage() {
-    readPageBtn.disabled = true;
-    readPageBtn.className = "read-page-btn";
-    readPageText.textContent = "Reading page...";
-    readPageStatus.textContent = "";
+    setReadPageState('reading', 'Reading page…');
 
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
       if (!tab?.url || !tab.url.match(/^https?:\/\/(www\.|old\.|new\.|sh\.)?reddit\.com\//)) {
-        readPageBtn.className = "read-page-btn errored";
-        readPageText.textContent = "Not a Reddit page";
+        setReadPageState('errored', 'Not a Reddit page');
         return;
       }
 
@@ -632,9 +923,8 @@ document.addEventListener("DOMContentLoaded", () => {
       });
 
       const data = results?.[0]?.result;
-      if (!data || (!data.topicContext && !data.isSubmitPage)) {
-        readPageBtn.className = "read-page-btn errored";
-        readPageText.textContent = "Could not read page";
+      if (!data || (!data.topicContext && !data.isSubmitPage && !data.isSubredditLanding)) {
+        setReadPageState('errored', 'Could not read page');
         return;
       }
 
@@ -644,8 +934,12 @@ document.addEventListener("DOMContentLoaded", () => {
       topicInput.value = data.topicContext;
       collapseTopicPeek(data);
 
-      // ===== Submit/Create page — Full Post Mode =====
-      if (data.isSubmitPage) {
+      // ===== Submit/Create page OR bare subreddit landing — Full Post Mode =====
+      // Same UI for both: the Post Now button independently detects the
+      // tab URL and either fills in place (already on /submit/) or opens
+      // /submit/ in a new tab (any other reddit URL).
+      const inCreatePostContext = data.isSubmitPage || data.isSubredditLanding;
+      if (inCreatePostContext) {
         isFullPostMode = true;
         currentMode = "fullpost";
         // Dim mode buttons and show fullpost label
@@ -662,11 +956,15 @@ document.addEventListener("DOMContentLoaded", () => {
         // Update generate button text
         generateBtn.textContent = "Generate Full Post";
         // Done — skip comment processing
-        readPageBtn.className = "read-page-btn loaded";
-        readPageText.textContent = "Refresh";
-        readPageStatus.textContent = data.subreddit ? "r/" + data.subreddit + " · Full Post Mode" : "Full Post Mode";
+        setReadPageState(
+          'loaded',
+          'Refresh',
+          data.subreddit ? `r/${data.subreddit} · Full Post Mode` : 'Full Post Mode'
+        );
         checkSubredditRules();
         updateQuickReactionsVisibility();
+        refreshMemoryIndicator();
+        renderContextCard(data);
 
         return;
       }
@@ -684,14 +982,10 @@ document.addEventListener("DOMContentLoaded", () => {
       // Smart default mode based on page type. The user opened the popup on
       // a post or comment page, so they're almost certainly writing a reply,
       // not brainstorming titles. Switching to Comment mode means zero clicks
-      // before they're in the right place.
+      // before they're in the right place. (The mode-bar is gone — we set
+      // currentMode directly now.)
       if (data.isCommentPermalink || data.postTitle) {
-        modeBtns.forEach((b) => b.classList.remove("active"));
-        const commentBtn = document.querySelector('[data-mode="comment"]');
-        if (commentBtn) {
-          commentBtn.classList.add("active");
-          currentMode = "comment";
-        }
+        currentMode = "comment";
       }
 
       // Auto-detect OP: if logged-in user matches post author
@@ -736,30 +1030,85 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         }
       } else {
-        commentPicker.style.display = "block";
+        commentPicker.style.display = "none";
         commentCountEl.textContent = "0";
-        commentListEl.innerHTML = '<div class="empty-state small"><p>No comments found on this page.</p></div>';
+        commentListEl.innerHTML = "";
         commentShowMore.style.display = "none";
       }
 
-      // ===== Improvement #3: Green dot + Refresh text =====
-      readPageBtn.className = "read-page-btn loaded";
-      readPageText.textContent = "Refresh";
-      readPageStatus.textContent = data.subreddit ? "r/" + data.subreddit : "";
+      // Comment mode only makes sense when there's actually a comment thread
+      // on the page. On subreddit listings, submit pages, search results,
+      // user profiles — there's nothing to reply to. Disable the Comment
+      // mode button and auto-switch the active mode away from comment when
+      // it's no longer applicable.
+      applyModeAvailability(data);
+
+      setReadPageState('loaded', 'Refresh', data.subreddit ? `r/${data.subreddit}` : 'Loaded');
+
+      // Swap the subreddit input for the read-only context card (sub + post title).
+      renderContextCard(data);
+
+      // Touch thread memory so the sub's "last visited" timestamp updates
+      // even if the user closes the popup without generating. Silent — we
+      // never block readPage on this.
+      if (data.threadId && data.threadPost) {
+        chrome.runtime.sendMessage({
+          type: "memoryTouchThread",
+          threadId: data.threadId,
+          post: data.threadPost,
+        }).catch(() => {});
+      }
+      refreshThreadBadge(data.threadId);
 
       // Check subreddit rules
       checkSubredditRules();
       // Update quick reactions visibility
       updateQuickReactionsVisibility();
+      // Refresh memory indicator if the sub changed via readPage
+      refreshMemoryIndicator();
     } catch (err) {
-      readPageBtn.className = "read-page-btn errored";
-      readPageText.textContent = "Error reading page";
+      setReadPageState('errored', 'Error reading page');
     } finally {
       readPageBtn.disabled = false;
     }
   }
 
-  readPageBtn?.addEventListener("click", readPage);
+  // Wrap the click handler so the spin animation always runs for at
+  // least one full rotation, even when the read finishes in <100ms.
+  // Context card swap: read-only display when readPage has page data,
+  // input fallback when off-Reddit or page-read hasn't run.
+  function renderContextCard(data) {
+    const displayEl = document.getElementById("context-display");
+    const inputEl   = document.getElementById("context-input");
+    const subEl     = document.getElementById("context-sub");
+    const titleEl   = document.getElementById("context-title");
+    if (!displayEl || !inputEl) return;
+    const sub = (data?.subreddit || "").replace(/^r\//, "");
+    if (sub) {
+      if (subEl) subEl.textContent = "r/" + sub;
+      if (titleEl) titleEl.textContent = data?.postTitle || ((data?.isSubmitPage || data?.isSubredditLanding) ? "New post" : "");
+      displayEl.style.display = "flex";
+      inputEl.style.display = "none";
+      // Keep the hidden input in sync so doGenerate still picks it up.
+      if (subredditInput) subredditInput.value = sub;
+    } else {
+      displayEl.style.display = "none";
+      inputEl.style.display = "flex";
+    }
+  }
+  // Initial paint — no data yet means show the input.
+  renderContextCard(null);
+
+  readPageBtn?.addEventListener("click", async () => {
+    if (!readPageBtn) return;
+    console.log("[read] click — adding .spinning");
+    readPageBtn.classList.add("spinning");
+    const minSpin = new Promise((r) => setTimeout(r, 700));
+    try { await readPage(); } catch (e) { console.warn("[read] readPage threw:", e); }
+    await minSpin;
+    readPageBtn.classList.remove("spinning");
+    console.log("[read] done — removed .spinning");
+  });
 
   // ===== Topic peek — collapse the auto-filled topic to a single line so
   // the wall of scraped markdown doesn't dominate the popup. =====
@@ -795,144 +1144,50 @@ document.addEventListener("DOMContentLoaded", () => {
   topicPeek?.addEventListener("click", expandTopicPeek);
   topicEditBtn?.addEventListener("click", (e) => { e.stopPropagation(); expandTopicPeek(); });
 
-  // ===== Phase 4: Flavor (context | promote) state + promote UI =====
+  // ===== Flavor state — derived from the picked persona at generate time =====
+  // No toggle, no dropdown. Promote-kind personas signal promotion;
+  // the stance chip the user clicks carries the promo style on it.
+  // These vars are written when a style chip fires doGenerate so the
+  // existing handleGenerate plumbing keeps working unchanged.
   let currentFlavor = "context";
   let currentPromoStyle = "subtle";
-  let activeProject = null;
+  let activeProject = null;       // resolved at generate time from inline picker or activeProjectId
   let activeRules = null;
   let rulesFetchedForSub = "";
-
-  const promoteBlock = document.getElementById("promote-block");
-  const promoteProjectPreview = document.getElementById("promote-project-preview");
-  const promoteRulesEl = document.getElementById("promote-rules");
-  const flavorRadios = document.querySelectorAll('input[name="flavor"]');
-  const promoStyleBtns = document.querySelectorAll(".promo-style-btn");
-  const flavorPromoteLock = document.getElementById("flavor-promote-lock");
-
-  async function loadActiveProject() {
-    const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get(["projects", "activeProjectId"]);
-    activeProject = activeProjectId ? projects[activeProjectId] : null;
-    renderProjectPreview();
-  }
-
-  function renderProjectPreview() {
-    if (!promoteProjectPreview) return;
-    if (!activeProject || !activeProject.pitch) {
-      promoteProjectPreview.innerHTML = `<span class="preview-empty">No project set. Open Settings to define what you're promoting.</span>`;
-      return;
-    }
-    const url = activeProject.url ? ` · <a href="${activeProject.url}" target="_blank" rel="noopener">${activeProject.url}</a>` : "";
-    promoteProjectPreview.innerHTML = `
-      <div><span class="preview-name">${escapeHtml(activeProject.name || "Untitled")}</span>${url}</div>
-      <div>${escapeHtml(activeProject.pitch)}</div>
-    `;
-  }
 
   function escapeHtml(s) {
     return String(s || "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
   }
 
+  // Rules fetch retained — used by the promote soft-block at generate time.
   async function refreshRulesIfNeeded() {
     const sub = (subredditInput.value || "").trim().replace(/^r\//, "");
-    if (!sub) {
-      activeRules = null;
-      renderRules();
-      return;
-    }
-    if (sub === rulesFetchedForSub && activeRules) {
-      renderRules();
-      return;
-    }
+    if (!sub) { activeRules = null; return; }
+    if (sub === rulesFetchedForSub && activeRules) return;
     rulesFetchedForSub = sub;
-    promoteRulesEl.innerHTML = `<span class="promote-rules-empty">Loading rules for r/${escapeHtml(sub)}…</span>`;
     try {
       const res = await chrome.runtime.sendMessage({ type: "getSubredditRules", subreddit: sub });
-      if (res?.success) {
-        activeRules = res.rules;
-      } else {
-        activeRules = [];
-      }
+      activeRules = res?.success ? res.rules : [];
     } catch (_) {
       activeRules = [];
     }
-    renderRules();
-  }
-
-  function renderRules() {
-    if (!promoteRulesEl) return;
-    if (!activeRules || activeRules.length === 0) {
-      promoteRulesEl.innerHTML = `<span class="promote-rules-empty">No rules loaded for this subreddit.</span>`;
-      return;
-    }
-    promoteRulesEl.innerHTML = "";
-    activeRules.slice(0, 8).forEach((r) => {
-      const chip = document.createElement("span");
-      chip.className = "promote-rule-chip" + (r.forbidsPromotion ? " forbids-promo" : "");
-      chip.textContent = (r.forbidsPromotion ? "⚠ " : "") + (r.shortName || "Rule");
-      if (r.description) chip.title = r.description;
-      promoteRulesEl.appendChild(chip);
-    });
   }
 
   function rulesForbidPromotion() {
     return Array.isArray(activeRules) && activeRules.some((r) => r.forbidsPromotion);
   }
 
-  function applyFlavorVisibility() {
-    if (!promoteBlock) return;
-    promoteBlock.style.display = currentFlavor === "promote" ? "block" : "none";
-    if (currentFlavor === "promote") {
-      loadActiveProject();
-      refreshRulesIfNeeded();
-    }
-  }
-
-  async function setFlavor(value) {
-    // PRO gate
-    if (value === "promote") {
-      const status = await chrome.runtime.sendMessage({ type: "getPremiumStatus" }).catch(() => null);
-      if (status && status.isPremium === false) {
-        showUpgradeModal?.();
-        // Revert radio selection
-        const ctxRadio = document.querySelector('input[name="flavor"][value="context"]');
-        if (ctxRadio) ctxRadio.checked = true;
-        return;
-      }
-    }
-    currentFlavor = value;
-    applyFlavorVisibility();
-  }
-
-  flavorRadios.forEach((r) => {
-    r.addEventListener("change", () => { if (r.checked) setFlavor(r.value); });
-  });
-
-  promoStyleBtns.forEach((b) => {
-    b.addEventListener("click", () => {
-      promoStyleBtns.forEach((x) => x.classList.remove("active"));
-      b.classList.add("active");
-      currentPromoStyle = b.dataset.style;
-    });
-  });
-
-  // When subreddit changes, refresh rules if we're in promote mode
-  subredditInput?.addEventListener("change", () => {
-    if (currentFlavor === "promote") refreshRulesIfNeeded();
-  });
-
-  // Soft-block check before generating
   async function checkPromoSoftBlock() {
     if (currentFlavor !== "promote") return true;
     if (currentPromoStyle === "direct" && rulesForbidPromotion()) {
       const ok = confirm(
-        `r/${rulesFetchedForSub} has rules against self-promotion.\n\nSwitch to Subtle or Story to stay safe, or click OK to override (risk of removal/ban).`
+        `r/${rulesFetchedForSub} has rules against self-promotion.\n\nPick a Subtle/Story stance to stay safe, or click OK to override (risk of removal/ban).`
       );
       return ok;
     }
     return true;
   }
 
-  // Expose for caller in handleGenerate path
   window.__kfGetActiveFlavor = () => ({
     flavor: currentFlavor,
     promoStyle: currentPromoStyle,
@@ -940,19 +1195,42 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   window.__kfPromoSoftBlock = checkPromoSoftBlock;
 
+  // ===== Restore the popup's last snapshotted state =====
+  // Runs after all DOM refs + listeners are wired but BEFORE the auto-read
+  // block kicks off, so a fresh auto-read can still override stale state
+  // (e.g. user navigated to a different Reddit page after closing popup).
+  restoreState().catch(() => { /* swallow — first-run with no snapshot */ });
+
   // ===== Improvement #3: Auto-read on popup open with non-Reddit state =====
   (async () => {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab?.url && tab.url.match(/^https?:\/\/(www\.|old\.|new\.|sh\.)?reddit\.com\//)) {
+        // Pre-fill BOTH subreddit inputs from the URL before the full
+        // page read runs, so the Plan tab is usable immediately even on
+        // pages where readPage doesn't dig deep (subreddit listings,
+        // submit pages, search results). The deeper read may overwrite
+        // these with the same value later — harmless.
+        prefillSubredditsFromUrl(tab.url);
         readPage();
       } else {
-        readPageBtn.className = "read-page-btn not-reddit";
-        readPageText.textContent = "Not on Reddit";
-        readPageStatus.textContent = "Open a Reddit page first";
+        setReadPageState('not-reddit', 'Not on Reddit', 'Open a Reddit page first');
       }
     } catch (_) {}
   })();
+
+  /**
+   * Extract the subreddit slug from a Reddit URL (works for old/new/shreddit
+   * and any path under /r/<sub>/...) and populate the Generate + Plan tab
+   * inputs. Idempotent — only writes when the field is empty so it doesn't
+   * clobber a user-typed value.
+   */
+  function prefillSubredditsFromUrl(url) {
+    const match = url.match(/\/r\/([A-Za-z0-9_]+)\b/);
+    if (!match) return;
+    const sub = match[1];
+    if (subredditInput && !subredditInput.value) subredditInput.value = sub;
+  }
 
   // ===== Rebuild Topic Helper =====
   function rebuildTopic() {
@@ -1046,12 +1324,6 @@ document.addEventListener("DOMContentLoaded", () => {
     item.className = "comment-item";
     item.dataset.idx = i.toString();
 
-    // Check if already replied
-    const commentKey = getCommentKey(c, lastPageData?.subreddit || "");
-    if (repliedCommentKeys.has(commentKey)) {
-      item.classList.add("replied");
-    }
-
     const header = document.createElement("div");
     header.className = "comment-item-header";
 
@@ -1080,14 +1352,6 @@ document.addEventListener("DOMContentLoaded", () => {
       typeTag.className = "comment-tag type-" + sentiment.type[0];
       typeTag.textContent = sentiment.type[0].toUpperCase();
       header.appendChild(typeTag);
-    }
-
-    // Replied badge
-    if (repliedCommentKeys.has(commentKey)) {
-      const repliedTag = document.createElement("span");
-      repliedTag.className = "comment-tag replied";
-      repliedTag.textContent = "REPLIED";
-      header.appendChild(repliedTag);
     }
 
     if (c.hasCode) {
@@ -1205,8 +1469,8 @@ document.addEventListener("DOMContentLoaded", () => {
       btn.classList.add("active");
       document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
 
-      if (btn.dataset.tab === "history") { loadHistory(); loadTemplates(); }
-      if (btn.dataset.tab === "more") loadPersonas();
+      if (btn.dataset.tab === "history") renderSubMemoryCards();
+      if (btn.dataset.tab === "settings") loadSettingsTab();
     });
   });
 
@@ -1220,55 +1484,34 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // ===== Feature #1: Tone Selector — persist =====
-  chrome.storage.local.get("selectedTone", ({ selectedTone }) => {
-    if (selectedTone) toneSelect.value = selectedTone;
-  });
-
-  toneSelect?.addEventListener("change", () => {
-    chrome.storage.local.set({ selectedTone: toneSelect.value });
-  });
-
-  // ===== Feature #7: Persona Selector — populate on load =====
-  async function populatePersonaSelect() {
+  // Auto-pick persona by sub fit. Saved personas store an optional
+  // fitsSubs array (set when a persona was suggested from memory). If
+  // any persona's fitsSubs matches the current sub, that persona is
+  // used — otherwise no persona is applied.
+  async function pickPersonaForSub(sub) {
+    if (!sub) return null;
+    const key = String(sub).replace(/^r\//, "").toLowerCase();
     const { personas = [] } = await chrome.storage.local.get("personas");
-    const { selectedPersona = "" } = await chrome.storage.local.get("selectedPersona");
-    personaSelect.innerHTML = '<option value="">None</option>';
-    personas.forEach((p) => {
-      const opt = document.createElement("option");
-      opt.value = p.id;
-      opt.textContent = p.name;
-      personaSelect.appendChild(opt);
-    });
-    if (selectedPersona) personaSelect.value = selectedPersona;
+    const matches = personas.filter((p) =>
+      Array.isArray(p.fitsSubs) &&
+      p.fitsSubs.some((s) => String(s).toLowerCase() === key)
+    );
+    if (matches.length === 0) return null;
+    matches.sort((a, b) => (b.id > a.id ? 1 : -1));
+    return matches[0];
   }
-  populatePersonaSelect();
 
-  personaSelect?.addEventListener("change", () => {
-    if (!isPremium && personaSelect.value) {
-      personaSelect.value = "";
-      showUpgradeModal();
-      return;
-    }
-    chrome.storage.local.set({ selectedPersona: personaSelect.value });
-  });
-
-  // ===== Feature #11: Bulk Mode Toggle (premium gated) =====
-  bulkToggle?.addEventListener("change", () => {
-    if (!isPremium && bulkToggle.checked) {
-      bulkToggle.checked = false;
-      showUpgradeModal();
-      return;
-    }
-    bulkHint.style.display = bulkToggle.checked ? "inline" : "none";
-    subredditInput.placeholder = bulkToggle.checked
-      ? "e.g. AskReddit, funny, pics"
-      : "e.g. AskReddit, funny, todayilearned";
-  });
+  // populatePersonaSelect kept as a no-op for legacy callers (persona
+  // save/delete handlers still call it). Functions like a stub.
+  function populatePersonaSelect() { /* no-op */ }
 
   // ===== Feature #8: Quick Reactions =====
   function updateQuickReactionsVisibility() {
-    quickReactions.style.display = currentMode === "comment" ? "block" : "none";
+    // Personas drive voice for any mode — comment uses reply-stances,
+    // fullpost uses pitch-angles for promote-kind personas. Both benefit
+    // from a chosen voice, so we expose the picker in both modes.
+    const showPersonas = currentMode === "comment" || currentMode === "fullpost";
+    quickReactions.style.display = showPersonas ? "block" : "none";
     // Comments picker is only useful in Comment mode — hide it in Titles/Post
     // so those modes don't show irrelevant info. Comments are still scraped
     // and stored on lastPageData for when the user switches into Comment mode.
@@ -1278,18 +1521,212 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  reactionBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (btn.classList.contains("active")) {
-        btn.classList.remove("active");
-        selectedReaction = null;
+  // ===== Persona + style chip rendering =====
+  // Persona chips list saved personas + a Default. Promote-kind chips
+  // get a 🎯 marker. Picking one re-renders the style row, and reveals
+  // an inline project picker when the picked persona is kind=promote.
+  // Clicking a style chip is the "generate this stance" action.
+  const personaProjectRow    = document.getElementById("persona-project-row");
+  const personaProjectPicker = document.getElementById("persona-project-picker");
+  enhanceSelect(personaProjectPicker);
+  // Per-generation project override; falls back to activeProjectId in storage.
+  let personaProjectOverride = "";
+
+  async function renderPersonaChips() {
+    if (!personaSelectEl) return;
+    const { personas = [] } = await chrome.storage.local.get("personas");
+
+    // Order: promote-kind first, then general. Default pseudo-persona
+    // is gone — empty state shows a "Select persona (N)" placeholder.
+    const promote = personas.filter((p) => p.kind === "promote");
+    const general = personas.filter((p) => p.kind !== "promote");
+    const all = [...promote, ...general];
+
+    // Auto-pick by sub-fit on first render if nothing chosen yet.
+    if (!pickedPersonaId) {
+      const sub = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
+      const auto = personas.find((p) =>
+        Array.isArray(p.fitsSubs) &&
+        p.fitsSubs.some((s) => String(s).toLowerCase() === sub)
+      );
+      pickedPersonaId = auto?.id || "";
+    }
+
+    personaSelectEl.innerHTML = "";
+    for (const p of all) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = (p.kind === "promote" ? "🎯 " : "") + p.name;
+      if (p.kind === "promote") opt.setAttribute("data-kf-kind", "promote");
+      personaSelectEl.appendChild(opt);
+    }
+    // Placeholder shown when nothing is picked — count format matches
+    // the "Comments (N)" label used elsewhere.
+    const placeholder = all.length === 0
+      ? "No personas yet — try Suggest in Settings"
+      : `Select persona (${all.length})`;
+    personaSelectEl.setAttribute("data-placeholder", placeholder);
+
+    // Count badge in the field-label above the dropdown.
+    const countBadge = document.getElementById("persona-count-badge");
+    if (countBadge) countBadge.textContent = String(all.length);
+
+    if (pickedPersonaId && all.some((p) => p.id === pickedPersonaId)) {
+      personaSelectEl.value = pickedPersonaId;
+    } else {
+      // No picked persona → show placeholder via selectedIndex = -1.
+      personaSelectEl.selectedIndex = -1;
+      pickedPersonaId = "";
+    }
+    refreshSelect(personaSelectEl);
+
+    // Description line under the dropdown.
+    if (personaDescEl) {
+      if (pickedPersonaId) {
+        const picked = personas.find((p) => p.id === pickedPersonaId);
+        personaDescEl.textContent = picked?.description || "";
       } else {
-        reactionBtns.forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        selectedReaction = btn.dataset.reaction;
+        personaDescEl.textContent = "";
       }
-    });
+    }
+
+    await syncProjectPickerVisibility();
+    renderStyleChips();
+  }
+
+  personaSelectEl?.addEventListener("change", () => {
+    pickedPersonaId = personaSelectEl.value;
+    personaProjectOverride = "";
+    renderPersonaChips();
   });
+
+  // Promote-kind persona picked → show project picker, populate it
+  // with saved projects, default to active-in-Settings. Hide otherwise.
+  async function syncProjectPickerVisibility() {
+    if (!personaProjectRow || !personaProjectPicker) return;
+    const { personas = [] } = await chrome.storage.local.get("personas");
+    const picked = pickedPersonaId ? personas.find((p) => p.id === pickedPersonaId) : null;
+    const isPromote = picked && picked.kind === "promote";
+    if (!isPromote) {
+      personaProjectRow.style.display = "none";
+      return;
+    }
+    const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get(["projects", "activeProjectId"]);
+    const ids = Object.keys(projects).sort((a, b) =>
+      (projects[b].updatedAt || 0) - (projects[a].updatedAt || 0)
+    );
+    personaProjectPicker.innerHTML = "";
+    if (ids.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No projects — add one in Settings →";
+      personaProjectPicker.appendChild(opt);
+    } else {
+      ids.forEach((id) => {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = projects[id].name || projects[id].pitch || "(unnamed)";
+        personaProjectPicker.appendChild(opt);
+      });
+    }
+    personaProjectPicker.value = personaProjectOverride
+      || (activeProjectId && projects[activeProjectId] ? activeProjectId : (ids[0] || ""));
+    refreshSelect(personaProjectPicker);
+    personaProjectRow.style.display = "";
+  }
+
+  personaProjectPicker?.addEventListener("change", () => {
+    personaProjectOverride = personaProjectPicker.value || "";
+  });
+
+  // Cached lookup of the picked persona's styles, indexed by option value
+  // so the change handler can resolve from a dropdown pick without
+  // re-reading storage on every change.
+  let _stylesByIndex = [];
+
+  function renderStyleChips() {
+    if (!personaStyleSelectEl) return;
+    _stylesByIndex = [];
+    personaStyleSelectEl.innerHTML = "";
+    if (personaStyleDescEl) personaStyleDescEl.textContent = "";
+    // Mood label + dropdown disappear in lockstep — both belong to the
+    // same logical row, both hide when no persona is picked.
+    const moodLabel = document.getElementById("persona-mood-label");
+    if (moodLabel) moodLabel.style.display = pickedPersonaId ? "" : "none";
+    const wrap = personaStyleSelectEl.closest(".kf-select-wrap");
+    if (wrap) wrap.style.display = pickedPersonaId ? "" : "none";
+    if (!pickedPersonaId) return;
+
+    chrome.storage.local.get("personas").then(({ personas = [] }) => {
+      const persona = personas.find((p) => p.id === pickedPersonaId);
+      if (!persona) return;
+      // No fallback. A persona without exactly 4 styles is malformed —
+      // surface that to the user instead of silently substituting.
+      if (!Array.isArray(persona.styles) || persona.styles.length !== 4) {
+        if (personaStyleDescEl) {
+          personaStyleDescEl.textContent =
+            `"${persona.name}" has no stances. Re-run Suggest, or delete + recreate it.`;
+        }
+        if (wrap) wrap.style.display = "none";
+        return;
+      }
+      _stylesByIndex = persona.styles;
+      // Leading placeholder option (value "") so the dropdown reads
+      // "Pick a mood…" until the user actively chooses one.
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = "Pick a mood…";
+      personaStyleSelectEl.appendChild(placeholder);
+      persona.styles.forEach((s, i) => {
+        const opt = document.createElement("option");
+        opt.value = String(i);
+        opt.textContent = s.name || `Mood ${i + 1}`;
+        personaStyleSelectEl.appendChild(opt);
+      });
+      personaStyleSelectEl.value = "";
+      refreshSelect(personaStyleSelectEl);
+    });
+  }
+
+  // Change handler — selecting a mood IS the trigger (preserves the prior
+  // chip-click behavior; just dropdown UI instead of buttons).
+  personaStyleSelectEl?.addEventListener("change", async () => {
+    const idx = Number(personaStyleSelectEl.value);
+    if (!Number.isFinite(idx) || idx < 0 || idx >= _stylesByIndex.length) return;
+    const s = _stylesByIndex[idx];
+    if (!s) return;
+    selectedReaction = s.directive || "";
+    if (personaStyleDescEl) personaStyleDescEl.textContent = s.directive || "";
+
+    // Resolve persona again — we need its kind for the promote branch.
+    const { personas = [] } = await chrome.storage.local.get("personas");
+    const persona = personas.find((p) => p.id === pickedPersonaId);
+
+    if (persona?.kind === "promote") {
+      currentFlavor = "promote";
+      currentPromoStyle = (s.promo === "story" || s.promo === "direct" || s.promo === "question")
+        ? s.promo
+        : "subtle";
+      const resolvedProjectId = personaProjectOverride
+        || (await chrome.storage.local.get("activeProjectId")).activeProjectId
+        || "";
+      const { projects = {} } = await chrome.storage.local.get("projects");
+      if (!resolvedProjectId || !projects[resolvedProjectId]) {
+        showToast("Set up a Project in Settings to use a promote persona");
+        return;
+      }
+      activeProject = projects[resolvedProjectId];
+      await refreshRulesIfNeeded();
+    } else {
+      currentFlavor = "context";
+      currentPromoStyle = "subtle";
+      activeProject = null;
+    }
+
+    doGenerate();
+  });
+
+  renderPersonaChips();
 
   // ===== Feature #14: Subreddit Rules Checker =====
   // ===== Improvement #5: Bold subreddit name in rules warning =====
@@ -1335,10 +1772,8 @@ document.addEventListener("DOMContentLoaded", () => {
       currentMode = preset.mode;
     }
 
-    // Apply tone
-    toneSelect.value = preset.tone;
-    chrome.storage.local.set({ selectedTone: preset.tone });
-
+    // Tone presets were tied to the removed tone dropdown — sub memory
+    // carries community tone now, so the preset.tone is ignored.
     updateQuickReactionsVisibility();
     showToast("r/" + sub + " — auto-set to " + preset.mode.charAt(0).toUpperCase() + preset.mode.slice(1) + " mode");
   }
@@ -1347,23 +1782,43 @@ document.addEventListener("DOMContentLoaded", () => {
   modeBtns.forEach((btn) => {
     btn.addEventListener("click", () => { lastAppliedPreset = ""; });
   });
-  toneSelect?.addEventListener("change", () => { lastAppliedPreset = ""; });
 
   subredditInput?.addEventListener("input", () => {
     checkSubredditRules();
     const sub = subredditInput.value.trim().replace(/^r\//, "");
     if (sub) applySubredditPreset(sub);
+    refreshMemoryIndicator();
+    // Reset persona selection so the auto-pick re-runs for the new sub.
+    pickedPersonaId = "";
+    renderPersonaChips();
   });
+
+  // Memory indicator removed from the UI — the underlying memory
+  // system (distillation, sub-profile, prompt injection) still
+  // runs server-side; we just no longer expose it to the user.
+  function refreshMemoryIndicator() { /* no-op — indicator removed */ }
+  function refreshThreadBadge() { /* no-op — indicator removed */ }
 
   // ===== Generate =====
   generateBtn?.addEventListener("click", () => doGenerate());
 
   async function doGenerate(refinement) {
     const subreddit = subredditInput.value.trim();
-    let topic = topicInput.value.trim();
+    const pageContext = topicInput.value.trim();
+    const userIntent = (userIntentInput?.value || "").trim();
 
     if (!subreddit) { showError("Please enter a subreddit."); return; }
-    if (!topic) { showError("Please enter a topic or context."); return; }
+    if (!pageContext && !userIntent) {
+      showError("Type your idea or load a Reddit page for context.");
+      return;
+    }
+
+    // Compose the topic sent to the LLM. User's intent leads (highest
+    // signal — "what you want to say"); page context follows as the
+    // surrounding situation. Either alone is usable; both is best.
+    let topic = "";
+    if (userIntent) topic += "USER INTENT: " + userIntent + "\n\n";
+    if (pageContext) topic += pageContext;
 
     // Phase 4: soft-block + flavor params
     const okPromo = await (window.__kfPromoSoftBlock?.() ?? Promise.resolve(true));
@@ -1454,7 +1909,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
     hideError();
     resultsEl.style.display = "none";
-    regenRow.style.display = "none";
     crossPostBtn.style.display = "none";
     crossPostResults.style.display = "none";
     loadingEl.style.display = "flex";
@@ -1464,66 +1918,41 @@ document.addEventListener("DOMContentLoaded", () => {
       loadingEl.scrollIntoView({ behavior: "smooth", block: "center" });
     });
 
-    const tone = toneSelect.value;
-    const personaId = personaSelect.value;
+    // Tone defaults to "default" — sub memory now carries community tone.
+    // Persona auto-resolves from saved personas whose fitsSubs includes
+    // the current sub.
+    const tone = "default";
+    // Persona picked via the chip row (auto-picked from sub-fit when
+    // the popup opens; user can override by clicking another chip).
+    const personaId = pickedPersonaId || "";
     const reaction = currentMode === "comment" ? selectedReaction : null;
 
-    // Feature #11: Bulk Mode
-    if (bulkToggle.checked && !refinement) {
-      const subreddits = subreddit.split(",").map(s => s.trim()).filter(s => s);
-      if (subreddits.length < 2) {
-        showError("Bulk mode needs at least 2 comma-separated subreddits.");
-        loadingEl.style.display = "none";
-        generateBtn.disabled = false;
-        return;
-      }
+    // Store params for regenerate. Save the FULL composed topic (intent +
+    // page context) so regenerate produces consistent output even if the
+    // user navigates / clears inputs after generating.
+    lastGenParams = { subreddit, topic, mode: currentMode, tone, personaId, reaction };
 
-      try {
-        const response = await chrome.runtime.sendMessage({
-          type: "bulkGenerate",
-          subreddits,
-          topic: topicInput.value.trim(),
-          mode: currentMode,
-          tone,
-          personaId: personaId || undefined,
-        });
-
-        if (response.error) {
-          if (response.premiumRequired) showUpgradeModal();
-          showError(response.error);
-        } else {
-          displayBulkResults(response.bulkResults);
-          // Log each to history
-          for (const [sub, data] of Object.entries(response.bulkResults)) {
-            if (data.results) {
-              data.results.forEach(text => logToHistory(text, currentMode, sub, tone));
-            }
-          }
-        }
-      } catch (err) {
-        showError("Failed to connect to background service.");
-      } finally {
-        loadingEl.style.display = "none";
-        generateBtn.disabled = false;
-      }
-      return;
-    }
-
-    // Store params for regenerate
-    lastGenParams = { subreddit, topic: topicInput.value.trim(), mode: currentMode, tone, personaId, reaction };
-
+    // "Post" mode used to generate only a body. Reddit needs a title too,
+    // and there's an existing `fullpost` generator that pair-generates
+    // TITLE + FLAIR + BODY in one LLM call. Route post → fullpost so every
+    // Post produces a title automatically. Other modes pass through unchanged.
+    const effectiveMode = currentMode === "post" ? "fullpost" : currentMode;
     try {
       const response = await chrome.runtime.sendMessage({
         type: "generate",
         subreddit,
         topic,
-        mode: currentMode,
+        mode: effectiveMode,
         tone,
         personaId: personaId || undefined,
         reaction: reaction || undefined,
         flavor: flavorState.flavor,
         promoStyle: flavorState.flavor === "promote" ? flavorState.promoStyle : undefined,
         projectId: flavorState.flavor === "promote" ? flavorState.projectId : undefined,
+        // Thread continuity — when the user is on a Reddit post page,
+        // memory will append this generation as a thread interaction.
+        threadId: lastPageData?.threadId || null,
+        threadPost: lastPageData?.threadPost || null,
       });
 
       if (response.error) {
@@ -1533,8 +1962,11 @@ document.addEventListener("DOMContentLoaded", () => {
         showError(response.error);
       } else {
         displayResults(response.results);
-        regenRow.style.display = "flex";
         crossPostBtn.style.display = "block";
+        // After the first successful gen, the composer button becomes
+        // "Regenerate" — every subsequent click iterates with current
+        // popup state (user-intent doubles as the refinement steer).
+        if (generateBtn) generateBtn.textContent = "Regenerate";
 
         // Show Dual AI indicator
         if (response.dualAi) {
@@ -1543,13 +1975,8 @@ document.addEventListener("DOMContentLoaded", () => {
           showToast("Dual AI failed: " + response.dualAiError + " (used single AI)");
         }
 
-        // Log to history
-        response.results.forEach(item => {
-          const histText = item?._isFullPost
-            ? "Title: " + item.title + "\nFlair: " + item.flair + "\n\n" + item.body
-            : item;
-          logToHistory(histText, currentMode, subreddit, tone);
-        });
+        // Bump indicator — generation count just changed for this sub.
+        refreshMemoryIndicator();
 
         // Refresh generation counter from actual backend state
         try {
@@ -1573,29 +2000,69 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // ===== Feature #2: Regenerate =====
-  regenBtn?.addEventListener("click", () => {
-    if (!lastGenParams) return;
-    subredditInput.value = lastGenParams.subreddit;
-    topicInput.value = lastGenParams.topic;
-    toneSelect.value = lastGenParams.tone || "default";
-    doGenerate();
-  });
+  // Regenerate + Refine merged into the composer — the Generate button
+  // re-labels to "Regenerate" after the first run. If user-intent has
+  // text and lastGenParams exists, that text is sent as a refinement
+  // steer on the previous output; otherwise it's a fresh generate with
+  // current popup state.
 
-  // ===== Feature #2: Refine =====
-  refineBtn?.addEventListener("click", () => {
-    const refinement = refineInput.value.trim();
-    if (!refinement) { showToast("Enter a refinement instruction."); return; }
-    if (!lastGenParams) { showToast("Generate something first."); return; }
-    subredditInput.value = lastGenParams.subreddit;
-    topicInput.value = lastGenParams.topic;
-    toneSelect.value = lastGenParams.tone || "default";
-    doGenerate(refinement);
-    refineInput.value = "";
-  });
+  // ===== Helpers for direct-API submit =====
+
+  /**
+   * Derive a workable Reddit post title from a generated body. Reddit caps
+   * titles at 300 chars. We prefer the first sentence, falling back to the
+   * first ~80-char chunk. Lowercase-friendly because the generator writes
+   * lowercase reddit-style copy and we don't want to ALL-CAP it.
+   */
+  function pickPostTitle(body) {
+    const clean = String(body || "").trim();
+    if (!clean) return "untitled";
+    // First sentence: stop at . ! ? followed by space/end, or first line.
+    const firstLine = clean.split(/\n+/)[0].trim();
+    const sentenceEnd = firstLine.search(/[.!?](\s|$)/);
+    let candidate = sentenceEnd > 20
+      ? firstLine.slice(0, sentenceEnd + 1).trim()
+      : firstLine;
+    if (candidate.length > 280) candidate = candidate.slice(0, 277) + "…";
+    return candidate.slice(0, 300);
+  }
+
+  /**
+   * Replace the action row of a result card with an inline success state
+   * showing the new post's URL. No tab opens — the popup stays alive, the
+   * user clicks the link if they want to verify the post.
+   */
+  function showSubmitResult(actionsEl, postBtn, postUrl) {
+    actionsEl.innerHTML = "";
+    actionsEl.className = "result-actions submit-success";
+
+    const ok = document.createElement("span");
+    ok.className = "submit-success-mark";
+    ok.textContent = "✓ Posted";
+    actionsEl.appendChild(ok);
+
+    const view = document.createElement("a");
+    view.href = postUrl;
+    view.target = "_blank";
+    view.rel = "noopener noreferrer";
+    view.className = "act-btn primary";
+    view.textContent = "View post";
+    view.addEventListener("click", async (e) => {
+      e.preventDefault();
+      await snapshotState();
+      chrome.tabs.create({ url: postUrl });
+    });
+    actionsEl.appendChild(view);
+  }
 
   // ===== Display Results =====
   function displayResults(results) {
+    // Track for snapshotState — Chrome may close the popup at any moment
+    // (e.g. user clicks Post to Reddit) and we want to restore on next open.
+    // Stores either string[] (regular results) or [{_isFullPost, ...}] for
+    // post-mode generations; both shapes are detectable on restore.
+    lastDisplayedResults = results;
+
     // Dispatch fullpost results to dedicated renderer
     if (results.length === 1 && results[0]?._isFullPost) {
       displayFullPostResult(results[0]);
@@ -1655,7 +2122,7 @@ document.addEventListener("DOMContentLoaded", () => {
       textEl.textContent = text;
 
       const actions = document.createElement("div");
-      actions.className = "result-actions";
+      actions.className = "result-actions one-primary";
 
       const mkBtn = (label, cls, fn) => {
         const b = document.createElement("button");
@@ -1665,54 +2132,73 @@ document.addEventListener("DOMContentLoaded", () => {
         return b;
       };
 
-      actions.appendChild(mkBtn("Copy & Close", "green", async () => { await copyToClipboard(text); window.close(); }));
-      actions.appendChild(mkBtn("Copy", "", () => copyToClipboard(text)));
-
-      // Context-dependent primary action
+      // ONE primary CTA per card. The single full-width orange button is
+      // the only thing the user actually has to look at — copy is demoted
+      // to a small icon next to it.
       const sub = subredditInput.value.trim().replace(/^r\//, "");
-      if (currentMode === "titles" && sub) {
-        actions.appendChild(mkBtn("Post to Reddit", "primary", () => {
-          window.open("https://www.reddit.com/r/" + encodeURIComponent(sub) + "/submit?title=" + encodeURIComponent(text), "_blank");
-        }));
-      } else if (currentMode === "post" && sub) {
-        actions.appendChild(mkBtn("Post to Reddit", "primary", async () => {
-          await copyToClipboard(text);
-          showToast("Post body copied! Paste it on the submit page.");
-          window.open("https://www.reddit.com/r/" + encodeURIComponent(sub) + "/submit", "_blank");
-        }));
-      }
+      let primaryBtn = null;
 
       if (hasSelectedComment && currentMode === "comment") {
-        const replyBtn = mkBtn("Reply", "primary", async () => {
-          replyBtn.disabled = true;
-          replyBtn.textContent = "...";
-          await replyOnReddit(text, replyBtn);
-          if (lastPageData && selectedCommentIdx !== "") {
-            const comment = lastPageData.allComments[parseInt(selectedCommentIdx)];
-            if (comment) {
-              await markCommentReplied(comment, lastPageData.subreddit);
-              const commentCard = commentListEl.querySelector(`[data-idx="${selectedCommentIdx}"]`);
-              if (commentCard && !commentCard.classList.contains("replied")) {
-                commentCard.classList.add("replied");
-                const hdr = commentCard.querySelector(".comment-item-header");
-                if (hdr && !hdr.querySelector(".comment-tag.replied")) {
-                  const repliedTag = document.createElement("span");
-                  repliedTag.className = "comment-tag replied";
-                  repliedTag.textContent = "REPLIED";
-                  hdr.appendChild(repliedTag);
-                }
-              }
-            }
-          }
+        primaryBtn = mkBtn("Reply", "primary cta-full", async () => {
+          primaryBtn.disabled = true;
+          primaryBtn.textContent = "...";
+          await replyOnReddit(text, primaryBtn);
         });
-        actions.appendChild(replyBtn);
+      } else if (currentMode === "titles" && sub) {
+        primaryBtn = mkBtn("Post to Reddit", "primary cta-full", async () => {
+          const payload = { title: text };
+          await copyToClipboard(text);
+          // If already on the submit page, fill it in place (no new tab).
+          if (await tryFillCurrentSubmit(sub, payload)) {
+            showToast("Filled title in this tab");
+            return;
+          }
+          await stashPendingPaste(payload);
+          await openExternal(
+            "https://www.reddit.com/r/" + encodeURIComponent(sub) +
+            "/submit?title=" + encodeURIComponent(text)
+          );
+        });
+      } else if (currentMode === "post" && sub) {
+        // Post mode: we only generated a BODY — no title. Don't auto-fill
+        // a title (the first 280 chars of a body makes a terrible title);
+        // user types their own. If they want title + body together, that's
+        // what fullpost mode is for.
+        primaryBtn = mkBtn("Post to Reddit", "primary cta-full", async () => {
+          await stashPendingPaste({ body: text });
+          await copyToClipboard(text);
+          showToast("Opening Reddit — filling body…");
+          await openExternal(
+            "https://www.reddit.com/r/" + encodeURIComponent(sub) + "/submit"
+          );
+        });
       }
+
+      if (primaryBtn) actions.appendChild(primaryBtn);
+
+      // Small copy icon — secondary, doesn't compete with the orange CTA.
+      const copyBtn = mkIconCopyBtn(() => copyToClipboard(text));
+      actions.appendChild(copyBtn);
 
       card.appendChild(meta);
       card.appendChild(textEl);
       card.appendChild(actions);
       resultsList.appendChild(card);
     });
+  }
+
+  // Lucide "copy" icon — small icon button used as the demoted secondary
+  // action on every result card. The label lives in title/aria-label only.
+  function mkIconCopyBtn(onClick, label) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "act-btn icon-btn";
+    const lbl = label || "Copy";
+    b.title = lbl;
+    b.setAttribute("aria-label", lbl);
+    b.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
+    b.addEventListener("click", onClick);
+    return b;
   }
 
   // ===== Display Full Post Result =====
@@ -1726,16 +2212,21 @@ document.addEventListener("DOMContentLoaded", () => {
     const card = document.createElement("div");
     card.className = "result-card fullpost-card";
 
-    // Title section
+    // Title section — label + copy icon in a flex header so the icon
+    // is anchored to the title it copies, not piled at the card footer.
     const titleSection = document.createElement("div");
     titleSection.className = "fullpost-section";
+    const titleHeader = document.createElement("div");
+    titleHeader.className = "fullpost-section-header";
     const titleLabel = document.createElement("div");
     titleLabel.className = "fullpost-label-text";
     titleLabel.textContent = "TITLE";
+    titleHeader.appendChild(titleLabel);
+    titleHeader.appendChild(mkIconCopyBtn(() => copyToClipboard(result.title || ""), "Copy title"));
     const titleText = document.createElement("div");
     titleText.className = "result-text";
     titleText.textContent = result.title;
-    titleSection.appendChild(titleLabel);
+    titleSection.appendChild(titleHeader);
     titleSection.appendChild(titleText);
 
     // Flair section
@@ -1752,12 +2243,16 @@ document.addEventListener("DOMContentLoaded", () => {
     flairSection.appendChild(flairLabel);
     flairSection.appendChild(flairText);
 
-    // Body section
+    // Body section — same pattern: label + copy icon in a flex header.
     const bodySection = document.createElement("div");
     bodySection.className = "fullpost-section";
+    const bodyHeader = document.createElement("div");
+    bodyHeader.className = "fullpost-section-header";
     const bodyLabel = document.createElement("div");
     bodyLabel.className = "fullpost-label-text";
     bodyLabel.textContent = "BODY";
+    bodyHeader.appendChild(bodyLabel);
+    bodyHeader.appendChild(mkIconCopyBtn(() => copyToClipboard(result.body || ""), "Copy body"));
     const bodyText = document.createElement("div");
     bodyText.className = "result-text";
     bodyText.textContent = result.body;
@@ -1786,6 +2281,7 @@ document.addEventListener("DOMContentLoaded", () => {
     meta.appendChild(scoreDiv);
     meta.appendChild(countEl);
 
+    bodySection.appendChild(bodyHeader);
     bodySection.appendChild(meta);
     bodySection.appendChild(bodyText);
 
@@ -1793,9 +2289,9 @@ document.addEventListener("DOMContentLoaded", () => {
     card.appendChild(flairSection);
     card.appendChild(bodySection);
 
-    // Actions
+    // Actions — ONE primary CTA, copy buttons demoted to small icons.
     const actions = document.createElement("div");
-    actions.className = "result-actions";
+    actions.className = "result-actions one-primary";
 
     const mkBtn = (label, cls, fn) => {
       const b = document.createElement("button");
@@ -1805,15 +2301,33 @@ document.addEventListener("DOMContentLoaded", () => {
       return b;
     };
 
-    // Post to Reddit button — fills the current tab's submit form
-    const postBtn = mkBtn("Post to Reddit", "primary", async () => {
-      postBtn.disabled = true;
-      postBtn.textContent = "Filling...";
-      await fillSubmitPage(result);
-      postBtn.textContent = "Filled!";
-      setTimeout(() => { postBtn.textContent = "Post to Reddit"; postBtn.disabled = false; }, 3000);
-    });
-    actions.appendChild(postBtn);
+    // Post to Reddit — opens the submit page (any subreddit, from any tab)
+    // and fills title + body via background's onUpdated listener.
+    // The legacy fillSubmitPage helper required the user to already be on
+    // a Reddit submit tab; the new flow works from anywhere.
+    const sub = subredditInput.value.trim().replace(/^r\//, "");
+    if (sub) {
+      const postBtn = mkBtn("Post to Reddit", "primary cta-full", async () => {
+        postBtn.disabled = true;
+        const payload = { title: result.title || "", body: result.body || "" };
+        await copyToClipboard(result.body || "");
+
+        // Fast path: already on /r/<sub>/submit — fill in place.
+        if (await tryFillCurrentSubmit(sub, payload)) {
+          postBtn.textContent = "Filled!";
+          setTimeout(() => { postBtn.textContent = "Post to Reddit"; postBtn.disabled = false; }, 3000);
+          return;
+        }
+
+        postBtn.textContent = "Opening Reddit…";
+        await stashPendingPaste(payload);
+        await openExternal(
+          "https://www.reddit.com/r/" + encodeURIComponent(sub) + "/submit"
+        );
+      });
+      actions.appendChild(postBtn);
+    }
+    // Copy buttons live inline next to their section labels above.
 
     card.appendChild(actions);
     resultsList.appendChild(card);
@@ -2125,56 +2639,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Display Bulk Results =====
-  function displayBulkResults(bulkResults) {
-    resultsList.innerHTML = "";
-    resultsEl.style.display = "block";
-    regenRow.style.display = "none";
-    crossPostBtn.style.display = "none";
-
-    for (const [sub, data] of Object.entries(bulkResults)) {
-      const group = document.createElement("div");
-      group.className = "bulk-subreddit-group";
-      const header = document.createElement("div");
-      header.className = "bulk-subreddit-header";
-      header.textContent = "r/" + sub;
-      group.appendChild(header);
-
-      if (data.error) {
-        const errEl = document.createElement("div");
-        errEl.className = "error-msg";
-        errEl.textContent = data.error;
-        group.appendChild(errEl);
-      } else if (data.results) {
-        data.results.forEach((text) => {
-          const card = document.createElement("div");
-          card.className = "result-card";
-
-          const textEl = document.createElement("div");
-          textEl.className = "result-text";
-          textEl.textContent = text;
-
-          const actions = document.createElement("div");
-          actions.className = "result-actions";
-
-          const mkBtn = (label, cls, fn) => {
-            const b = document.createElement("button");
-            b.className = "act-btn" + (cls ? " " + cls : "");
-            b.textContent = label;
-            b.addEventListener("click", fn);
-            return b;
-          };
-
-          actions.appendChild(mkBtn("Copy", "", () => copyToClipboard(text)));
-          actions.appendChild(mkBtn("Save", "", () => saveTemplate(text, currentMode, sub)));
-
-          card.appendChild(textEl);
-          card.appendChild(actions);
-          group.appendChild(card);
-        });
-      }
-      resultsList.appendChild(group);
-    }
-  }
+  // displayBulkResults removed with bulk mode. Use crossPost suggestions
+  // for the multi-sub workflow.
 
   // ===== Edit Mode =====
   function enterEditMode(card, textEl, originalText) {
@@ -2392,6 +2858,18 @@ document.addEventListener("DOMContentLoaded", () => {
       if (result?.success) {
         btn.textContent = "Sent!";
         showToast("Auto-replying on Reddit...");
+        // FILL stamp — text is in Reddit's box. The actual submit is
+        // detected separately by the content-script submit-button hook
+        // (Track B); that fires memoryConfirmSubmitted.
+        if (lastPageData?.threadId && lastPageData?.threadPost) {
+          chrome.runtime.sendMessage({
+            type: "memoryMarkFilled",
+            threadId: lastPageData.threadId,
+            post: lastPageData.threadPost,
+            url: tab?.url || lastPageData.threadPost.url || "",
+            userGenerated: text,
+          }).catch(() => {});
+        }
         // Start cooldown
         lastReplyTime = Date.now();
         sessionReplyCount++;
@@ -2711,219 +3189,6 @@ document.addEventListener("DOMContentLoaded", () => {
     showToast("Copied to clipboard!");
   }
 
-  // ===== Save Template =====
-  async function saveTemplate(text, mode, subreddit) {
-    const template = {
-      id: Date.now().toString(),
-      text,
-      mode,
-      subreddit,
-      date: new Date().toLocaleDateString(),
-    };
-
-    const { templates = [] } = await chrome.storage.local.get("templates");
-    templates.unshift(template);
-    await chrome.storage.local.set({ templates });
-    showToast("Saved to templates!");
-  }
-
-  // ===== Load Templates =====
-  async function loadTemplates() {
-    const { templates = [] } = await chrome.storage.local.get("templates");
-
-    if (templates.length === 0) {
-      templatesEmpty.style.display = "block";
-      templatesList.innerHTML = "";
-      return;
-    }
-
-    templatesEmpty.style.display = "none";
-    templatesList.innerHTML = "";
-
-    templates.forEach((t) => {
-      const card = document.createElement("div");
-      card.className = "card";
-
-      const meta = document.createElement("div");
-      meta.className = "card-meta";
-      const badge = document.createElement("span");
-      badge.className = "card-badge";
-      badge.textContent = t.mode + (t.subreddit ? " · r/" + t.subreddit : "");
-      const date = document.createElement("span");
-      date.className = "card-date";
-      date.textContent = t.date;
-      meta.appendChild(badge);
-      meta.appendChild(date);
-
-      const textEl = document.createElement("div");
-      textEl.className = "card-text";
-      textEl.textContent = t.text;
-
-      const actions = document.createElement("div");
-      actions.className = "card-actions";
-
-      const mkBtn = (label, fn) => {
-        const b = document.createElement("button");
-        b.className = "act-btn";
-        b.textContent = label;
-        b.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
-        return b;
-      };
-
-      actions.appendChild(mkBtn("Copy", () => copyToClipboard(t.text)));
-      actions.appendChild(mkBtn("Delete", () => deleteTemplate(t.id)));
-
-      card.appendChild(meta);
-      card.appendChild(textEl);
-      card.appendChild(actions);
-      card.addEventListener("click", () => copyToClipboard(t.text));
-      templatesList.appendChild(card);
-    });
-  }
-
-  // ===== Delete Template =====
-  async function deleteTemplate(id) {
-    const { templates = [] } = await chrome.storage.local.get("templates");
-    const updated = templates.filter((t) => t.id !== id);
-    await chrome.storage.local.set({ templates: updated });
-    showToast("Template deleted.");
-    loadTemplates();
-  }
-
-  // ===== Feature #13: Export Templates =====
-  const exportTemplatesBtn = document.getElementById("export-templates-btn");
-  if (exportTemplatesBtn) exportTemplatesBtn.addEventListener("click", async () => {
-    const { templates = [] } = await chrome.storage.local.get("templates");
-    if (templates.length === 0) {
-      showToast("No templates to export.");
-      return;
-    }
-    const blob = new Blob([JSON.stringify(templates, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "karma-farming-templates.json";
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast("Templates exported!");
-  });
-
-  // ===== Feature #13: Import Templates =====
-  const importFileInput = document.getElementById("import-file-input");
-  const importTemplatesBtn = document.getElementById("import-templates-btn");
-  if (importTemplatesBtn) importTemplatesBtn.addEventListener("click", () => {
-    if (importFileInput) importFileInput.click();
-  });
-
-  if (importFileInput) importFileInput.addEventListener("change", async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    try {
-      const text = await file.text();
-      const imported = JSON.parse(text);
-      if (!Array.isArray(imported)) {
-        showToast("Invalid template file.");
-        return;
-      }
-
-      const { templates = [] } = await chrome.storage.local.get("templates");
-      const existingIds = new Set(templates.map((t) => t.id));
-
-      // Merge with deduplication + sanitization
-      let added = 0;
-      for (const t of imported) {
-        if (t.id && t.text && !existingIds.has(t.id)) {
-          templates.push({
-            id: String(t.id),
-            text: String(t.text).slice(0, 5000),
-            mode: ["titles", "post", "comment"].includes(t.mode) ? t.mode : "titles",
-            subreddit: typeof t.subreddit === "string" ? t.subreddit.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 30) : "",
-            date: typeof t.date === "string" ? t.date.slice(0, 20) : new Date().toLocaleDateString(),
-          });
-          existingIds.add(t.id);
-          added++;
-        }
-      }
-
-      await chrome.storage.local.set({ templates });
-      showToast(`Imported ${added} template${added !== 1 ? "s" : ""}.`);
-      loadTemplates();
-    } catch (err) {
-      showToast("Failed to import: invalid JSON.");
-    }
-
-    importFileInput.value = "";
-  });
-
-  // ===== Feature #4: Trending Topics =====
-  const trendingSubreddit = document.getElementById("trending-subreddit");
-  const trendingResults = document.getElementById("trending-results");
-  const trendingLoading = document.getElementById("trending-loading");
-  const trendingError = document.getElementById("trending-error");
-
-  document.addEventListener("click", async (e) => {
-    const trendingBtnEl = e.target.closest("#trending-btn");
-    if (!trendingBtnEl) return;
-    const sub = trendingSubreddit?.value?.trim();
-    if (!sub) { if (trendingError) { trendingError.textContent = "Enter a subreddit."; trendingError.style.display = "block"; } return; }
-
-    if (trendingError) trendingError.style.display = "none";
-    if (trendingResults) trendingResults.style.display = "none";
-    if (trendingLoading) trendingLoading.style.display = "flex";
-    trendingBtnEl.disabled = true;
-
-    try {
-      const response = await chrome.runtime.sendMessage({
-        type: "getTrending",
-        subreddit: sub,
-      });
-
-      if (response.error) {
-        trendingError.textContent = response.error;
-        trendingError.style.display = "block";
-      } else if (response.topics && response.topics.length > 0) {
-        trendingResults.innerHTML = "";
-        trendingResults.style.display = "flex";
-
-        response.topics.forEach((t) => {
-          const card = document.createElement("div");
-          card.className = "trending-card";
-
-          const title = document.createElement("div");
-          title.className = "trending-card-title";
-          title.textContent = t.title;
-
-          const desc = document.createElement("div");
-          desc.className = "trending-card-desc";
-          desc.textContent = t.description;
-
-          card.appendChild(title);
-          card.appendChild(desc);
-
-          // Click to use in Generate tab
-          card.addEventListener("click", () => {
-            subredditInput.value = sub.replace(/^r\//, "");
-            topicInput.value = t.title + (t.description ? " — " + t.description : "");
-            // Switch to Generate tab
-            tabBtns.forEach((b) => b.classList.remove("active"));
-            tabContents.forEach((c) => c.classList.remove("active"));
-            document.querySelector('[data-tab="generate"]').classList.add("active");
-            document.getElementById("tab-generate").classList.add("active");
-            showToast("Topic loaded! Choose a mode and generate.");
-          });
-
-          trendingResults.appendChild(card);
-        });
-      }
-    } catch (err) {
-      if (trendingError) { trendingError.textContent = "Failed to fetch trending topics."; trendingError.style.display = "block"; }
-    } finally {
-      if (trendingLoading) trendingLoading.style.display = "none";
-      trendingBtnEl.disabled = false;
-    }
-  });
-
   // ===== Feature #7: Persona System =====
   const personaSaveBtn = document.getElementById("persona-save-btn");
   const personaListEl = document.getElementById("persona-list");
@@ -2931,6 +3196,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   personaSaveBtn?.addEventListener("click", async () => {
     const name = document.getElementById("persona-name").value.trim();
+    const kind = (document.getElementById("persona-kind")?.value === "promote") ? "promote" : "general";
     const description = document.getElementById("persona-desc").value.trim();
     const age = document.getElementById("persona-age").value.trim();
     const interests = document.getElementById("persona-interests").value.trim();
@@ -2941,6 +3207,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const persona = {
       id: Date.now().toString(),
       name,
+      kind,
       description,
       age,
       interests,
@@ -2953,6 +3220,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Clear form
     document.getElementById("persona-name").value = "";
+    if (document.getElementById("persona-kind")) document.getElementById("persona-kind").value = "general";
     document.getElementById("persona-desc").value = "";
     document.getElementById("persona-age").value = "";
     document.getElementById("persona-interests").value = "";
@@ -2964,6 +3232,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   async function loadPersonas() {
+    // Refresh the inline chip row too — it shares the same personas store.
+    renderPersonaChips();
     const { personas = [] } = await chrome.storage.local.get("personas");
     personaListEl.innerHTML = "";
 
@@ -3006,381 +3276,343 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // ===== Feature #9: History + Stats =====
-  // ===== Improvement #10: History entries now include upvotes field =====
-  async function logToHistory(text, mode, subreddit, tone) {
-    const entry = {
-      id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
-      text: text.slice(0, 500),
-      mode,
-      subreddit: subreddit.replace(/^r\//, ""),
-      tone: tone || "default",
-      date: new Date().toISOString(),
-      upvotes: null,
-    };
+  // ===== Sub Memory rendering =====
+  // Per-card collapsed state survives across loads inside the same popup.
+  const _subMemoryCollapsed = new Set();
+  const _subMemoryEditing = new Map(); // `${sub}|${category}|${index}` -> ""
 
-    const { history = [] } = await chrome.storage.local.get("history");
-    history.unshift(entry);
-    // Cap at 500
-    if (history.length > 500) history.length = 500;
-    await chrome.storage.local.set({ history });
+  document.getElementById("sub-memory-refresh-btn")?.addEventListener("click", () => {
+    renderSubMemoryCards();
+  });
+
+  function relativeTime(ts) {
+    if (!ts) return "never";
+    const s = Math.max(1, Math.floor((Date.now() - ts) / 1000));
+    if (s < 60) return s + "s ago";
+    if (s < 3600) return Math.floor(s / 60) + "m ago";
+    if (s < 86400) return Math.floor(s / 3600) + "h ago";
+    return Math.floor(s / 86400) + "d ago";
   }
 
-  // ===== Improvement #8: Better History with search, filter, clear =====
-  let historyFilterMode = "all";
-  let historySearchText = "";
-  let historySearchTimer = null;
-
-  const historySearchInput = document.getElementById("history-search");
-  const filterPills = document.querySelectorAll(".filter-pill");
-
-  filterPills.forEach((pill) => {
-    pill.addEventListener("click", () => {
-      filterPills.forEach((p) => p.classList.remove("active"));
-      pill.classList.add("active");
-      historyFilterMode = pill.dataset.filter;
-      loadHistory(historyFilterMode, historySearchText);
-    });
-  });
-
-  historySearchInput?.addEventListener("input", () => {
-    clearTimeout(historySearchTimer);
-    historySearchTimer = setTimeout(() => {
-      historySearchText = historySearchInput.value.trim().toLowerCase();
-      loadHistory(historyFilterMode, historySearchText);
-    }, 300);
-  });
-
-  const historyClearBtn = document.getElementById("history-clear-btn");
-  if (historyClearBtn) historyClearBtn.addEventListener("click", async () => {
-    if (!confirm("Clear all history? This cannot be undone.")) return;
-    await chrome.storage.local.set({ history: [] });
-    showToast("History cleared.");
-    loadHistory();
-  });
-
-  async function loadHistory(filterMode, searchText) {
-    filterMode = filterMode || "all";
-    searchText = searchText || "";
-    const { history = [] } = await chrome.storage.local.get("history");
-
-    // Stats (always show total stats)
-    document.getElementById("stat-total").textContent = history.length;
-    document.getElementById("stat-titles").textContent = history.filter((h) => h.mode === "titles").length;
-    document.getElementById("stat-posts").textContent = history.filter((h) => h.mode === "post").length;
-    document.getElementById("stat-comments").textContent = history.filter((h) => h.mode === "comment").length;
-
-    // Top subreddits
-    const subCounts = {};
-    history.forEach((h) => {
-      if (h.subreddit) subCounts[h.subreddit] = (subCounts[h.subreddit] || 0) + 1;
-    });
-    const topSubs = Object.entries(subCounts)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5);
-
-    const statsSubreddits = document.getElementById("stats-subreddits");
-    statsSubreddits.innerHTML = "";
-    topSubs.forEach(([sub, count]) => {
-      const chip = document.createElement("span");
-      chip.className = "stats-sub-chip";
-      chip.textContent = "r/" + sub + " ";
-      const countSpan = document.createElement("span");
-      countSpan.className = "chip-count";
-      countSpan.textContent = count;
-      chip.appendChild(countSpan);
-      statsSubreddits.appendChild(chip);
-    });
-
-    // Filter history
-    let filtered = history;
-    if (filterMode !== "all") {
-      filtered = filtered.filter((h) => h.mode === filterMode);
+  async function renderSubMemoryCards() {
+    const listEl = document.getElementById("sub-memory-list");
+    const emptyEl = document.getElementById("sub-memory-empty");
+    if (!listEl) return;
+    let profiles = {};
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "memoryListSubProfiles" });
+      profiles = res?.profiles || {};
+    } catch (_) {
+      profiles = {};
     }
-    if (searchText) {
-      filtered = filtered.filter((h) =>
-        h.text.toLowerCase().includes(searchText) ||
-        (h.subreddit && h.subreddit.toLowerCase().includes(searchText))
-      );
-    }
-
-    // History list
-    const historyList = document.getElementById("history-list");
-    const historyEmpty = document.getElementById("history-empty");
-    historyList.innerHTML = "";
-
-    if (filtered.length === 0) {
-      historyEmpty.style.display = "block";
+    listEl.innerHTML = "";
+    const subs = Object.keys(profiles).sort((a, b) =>
+      (profiles[b].updatedAt || 0) - (profiles[a].updatedAt || 0)
+    );
+    const detail = document.getElementById("hist-memory-detail");
+    if (detail) detail.textContent = `${subs.length} profile${subs.length === 1 ? "" : "s"}`;
+    if (subs.length === 0) {
+      emptyEl.style.display = "block";
       return;
     }
-
-    historyEmpty.style.display = "none";
-
-    filtered.slice(0, 50).forEach((h) => {
-      const card = document.createElement("div");
-      card.className = "card";
-
-      const meta = document.createElement("div");
-      meta.className = "card-meta";
-      const badge = document.createElement("span");
-      badge.className = "card-badge";
-      badge.textContent = h.mode + (h.subreddit ? " · r/" + h.subreddit : "");
-      const dateEl = document.createElement("span");
-      dateEl.className = "card-date";
-      dateEl.textContent = new Date(h.date).toLocaleDateString();
-      meta.appendChild(badge);
-      meta.appendChild(dateEl);
-
-      const textEl = document.createElement("div");
-      textEl.className = "card-text";
-      textEl.textContent = h.text;
-
-      // ===== Improvement #10: Upvote input =====
-      const cardActions = document.createElement("div");
-      cardActions.className = "card-actions";
-      const upvoteInput = document.createElement("input");
-      upvoteInput.type = "number";
-      upvoteInput.className = "upvote-input";
-      upvoteInput.placeholder = "Upvotes";
-      upvoteInput.title = "Track upvotes";
-      if (h.upvotes !== null && h.upvotes !== undefined) upvoteInput.value = h.upvotes;
-      upvoteInput.addEventListener("change", async () => {
-        const val = upvoteInput.value === "" ? null : parseInt(upvoteInput.value);
-        const { history: hist = [] } = await chrome.storage.local.get("history");
-        const entry = hist.find((x) => x.id === h.id);
-        if (entry) { entry.upvotes = val; await chrome.storage.local.set({ history: hist }); }
-        renderPerformance(hist);
-      });
-      upvoteInput.addEventListener("click", (e) => e.stopPropagation());
-      cardActions.appendChild(upvoteInput);
-
-      card.appendChild(meta);
-      card.appendChild(textEl);
-      card.appendChild(cardActions);
-      card.addEventListener("click", () => copyToClipboard(h.text));
-      historyList.appendChild(card);
-    });
-
-    // ===== Improvement #10: Performance section =====
-    renderPerformance(history);
-  }
-
-  function renderPerformance(history) {
-    const perfSection = document.getElementById("performance-section");
-    const perfCharts = document.getElementById("performance-charts");
-    const withUpvotes = history.filter((h) => h.upvotes !== null && h.upvotes !== undefined);
-
-    if (withUpvotes.length < 2) {
-      perfSection.style.display = "none";
-      return;
-    }
-
-    perfSection.style.display = "block";
-    perfCharts.innerHTML = "";
-
-    // Avg upvotes by tone
-    const byTone = {};
-    withUpvotes.forEach((h) => {
-      const t = h.tone || "default";
-      if (!byTone[t]) byTone[t] = [];
-      byTone[t].push(h.upvotes);
-    });
-
-    const toneEntries = Object.entries(byTone).map(([tone, vals]) => ({
-      label: tone, avg: Math.round(vals.reduce((a, b) => a + b, 0) / vals.length),
-    })).sort((a, b) => b.avg - a.avg);
-
-    if (toneEntries.length > 0) {
-      const maxTone = Math.max(...toneEntries.map((e) => e.avg), 1);
-      const toneTitle = document.createElement("div");
-      toneTitle.className = "perf-group-title";
-      toneTitle.textContent = "Avg upvotes by tone";
-      perfCharts.appendChild(toneTitle);
-      toneEntries.forEach((e) => {
-        perfCharts.appendChild(createPerfBar(e.label, e.avg, maxTone));
-      });
-    }
-
-    // Avg upvotes by subreddit
-    const bySub = {};
-    withUpvotes.forEach((h) => {
-      if (!h.subreddit) return;
-      if (!bySub[h.subreddit]) bySub[h.subreddit] = [];
-      bySub[h.subreddit].push(h.upvotes);
-    });
-
-    const subEntries = Object.entries(bySub).map(([sub, vals]) => ({
-      label: "r/" + sub, avg: Math.round(vals.reduce((a, b) => a + b, 0) / vals.length),
-    })).sort((a, b) => b.avg - a.avg).slice(0, 5);
-
-    if (subEntries.length > 0) {
-      const maxSub = Math.max(...subEntries.map((e) => e.avg), 1);
-      const subTitle = document.createElement("div");
-      subTitle.className = "perf-group-title";
-      subTitle.style.marginTop = "8px";
-      subTitle.textContent = "Avg upvotes by subreddit";
-      perfCharts.appendChild(subTitle);
-      subEntries.forEach((e) => {
-        perfCharts.appendChild(createPerfBar(e.label, e.avg, maxSub));
-      });
-    }
-
-    // Best performing mode
-    const byMode = {};
-    withUpvotes.forEach((h) => {
-      if (!byMode[h.mode]) byMode[h.mode] = [];
-      byMode[h.mode].push(h.upvotes);
-    });
-    const modeEntries = Object.entries(byMode).map(([mode, vals]) => ({
-      label: mode, avg: Math.round(vals.reduce((a, b) => a + b, 0) / vals.length),
-    })).sort((a, b) => b.avg - a.avg);
-
-    if (modeEntries.length > 0) {
-      const maxMode = Math.max(...modeEntries.map((e) => e.avg), 1);
-      const modeTitle = document.createElement("div");
-      modeTitle.className = "perf-group-title";
-      modeTitle.style.marginTop = "8px";
-      modeTitle.textContent = "Avg upvotes by mode";
-      perfCharts.appendChild(modeTitle);
-      modeEntries.forEach((e) => {
-        perfCharts.appendChild(createPerfBar(e.label, e.avg, maxMode));
-      });
+    emptyEl.style.display = "none";
+    for (const sub of subs) {
+      listEl.appendChild(buildSubMemoryCard(sub, profiles[sub]));
     }
   }
 
-  function createPerfBar(label, value, max) {
+  function buildSubMemoryCard(sub, profile) {
+    const card = document.createElement("div");
+    card.className = "sub-memory-card";
+    card.dataset.sub = sub;
+
+    const head = document.createElement("div");
+    head.className = "sub-memory-head";
+
+    const title = document.createElement("span");
+    title.textContent = `r/${sub}`;
+    head.appendChild(title);
+
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    const n = profile.generationCount || 0;
+    const updated = profile.lastDistilledAt
+      ? `updated ${relativeTime(profile.lastDistilledAt)}`
+      : "not yet distilled";
+    meta.textContent = `· ${n} gen${n === 1 ? "" : "s"} · ${updated}`;
+    head.appendChild(meta);
+
+    const updateBtn = document.createElement("button");
+    updateBtn.className = "sm-btn";
+    updateBtn.textContent = "Update now";
+    updateBtn.addEventListener("click", async () => {
+      updateBtn.disabled = true;
+      updateBtn.textContent = "Updating…";
+      try {
+        const res = await chrome.runtime.sendMessage({
+          type: "memoryDistillSub",
+          sub,
+          force: true,
+        });
+        if (res?.ok) showToast("Memory updated for r/" + sub);
+        else showToast(res?.error || "Distillation failed");
+      } catch (e) {
+        showToast("Distillation failed: " + (e?.message || e));
+      }
+      renderSubMemoryCards();
+      refreshMemoryIndicator();
+    });
+    head.appendChild(updateBtn);
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.className = "sm-toggle";
+    const collapsed = _subMemoryCollapsed.has(sub);
+    toggleBtn.textContent = collapsed ? "▸" : "▾";
+    toggleBtn.title = collapsed ? "Expand" : "Collapse";
+    toggleBtn.addEventListener("click", () => {
+      if (_subMemoryCollapsed.has(sub)) _subMemoryCollapsed.delete(sub);
+      else _subMemoryCollapsed.add(sub);
+      renderSubMemoryCards();
+    });
+    head.appendChild(toggleBtn);
+
+    card.appendChild(head);
+
+    if (collapsed) return card;
+
+    const body = document.createElement("div");
+    body.className = "sub-memory-body";
+
+    const ws = profile.writingStyle || {};
+    if (Array.isArray(ws.tone) && ws.tone.length) {
+      const line = document.createElement("div");
+      line.className = "style-line";
+      line.innerHTML = `<b>Tone:</b> ${escHtml(ws.tone.join(", "))}`;
+      body.appendChild(line);
+    }
+    if (ws.voice) {
+      const line = document.createElement("div");
+      line.className = "style-line";
+      line.innerHTML = `<b>Voice:</b> ${escHtml(ws.voice)}`;
+      body.appendChild(line);
+    }
+    if (ws.lengthRange) {
+      const bits = [];
+      const post = ws.lengthRange.post, cmt = ws.lengthRange.comment;
+      if (Array.isArray(post) && post.length === 2) bits.push(`${post[0]}-${post[1]} words/post`);
+      if (Array.isArray(cmt) && cmt.length === 2) bits.push(`${cmt[0]}-${cmt[1]} sents/comment`);
+      if (bits.length) {
+        const line = document.createElement("div");
+        line.className = "style-line";
+        line.innerHTML = `<b>Length:</b> ${escHtml(bits.join(" · "))}`;
+        body.appendChild(line);
+      }
+    }
+
+    appendObjList(body, sub, "What Works", "whatWorks", profile.whatWorks || []);
+    appendObjList(body, sub, "What Fails", "whatFails", profile.whatFails || []);
+    appendStringList(body, sub, "Openers That Land", "openerPatterns", profile.openerPatterns || []);
+    appendFormulaList(body, sub, profile.viralFormulas || []);
+    appendStringList(body, sub, "Banned Phrases", "bannedPhrases", profile.bannedPhrases || []);
+    appendStringList(body, sub, "Community Taboos", "communityTaboos", profile.communityTaboos || []);
+
+    if (profile.lastDistillationError) {
+      const err = document.createElement("div");
+      err.className = "style-line";
+      err.style.color = "var(--red)";
+      err.textContent = "Last distillation error: " + profile.lastDistillationError;
+      body.appendChild(err);
+    }
+
+    const clearRow = document.createElement("div");
+    clearRow.className = "clear-row";
+    const clearBtn = document.createElement("button");
+    clearBtn.className = "clear-btn";
+    clearBtn.textContent = "Clear memory for r/" + sub;
+    clearBtn.addEventListener("click", async () => {
+      if (!confirm(`Clear all memory for r/${sub}? This deletes the distilled profile (episodic events stay).`)) return;
+      try {
+        await chrome.runtime.sendMessage({ type: "memoryClearSub", sub });
+        showToast("Cleared memory for r/" + sub);
+        _subMemoryCollapsed.delete(sub);
+        renderSubMemoryCards();
+        refreshMemoryIndicator();
+      } catch (_) {}
+    });
+    clearRow.appendChild(clearBtn);
+    body.appendChild(clearRow);
+
+    card.appendChild(body);
+    return card;
+  }
+
+  function appendObjList(parent, sub, label, category, items) {
+    if (!items.length) return;
+    const head = document.createElement("div");
+    head.className = "sub-memory-cat";
+    head.textContent = label;
+    parent.appendChild(head);
+    items.forEach((it, idx) => {
+      const row = renderItemRow({
+        sub, category, index: idx,
+        text: it.pattern || "",
+        pinned: !!it.pinned,
+        confidence: typeof it.confidence === "number" ? it.confidence : null
+      });
+      parent.appendChild(row);
+    });
+  }
+
+  function appendStringList(parent, sub, label, category, items) {
+    if (!items.length) return;
+    const head = document.createElement("div");
+    head.className = "sub-memory-cat";
+    head.textContent = label;
+    parent.appendChild(head);
+    items.forEach((it, idx) => {
+      const row = renderItemRow({
+        sub, category, index: idx,
+        text: String(it || ""),
+        pinned: false,
+        confidence: null
+      });
+      parent.appendChild(row);
+    });
+  }
+
+  function appendFormulaList(parent, sub, formulas) {
+    if (!formulas.length) return;
+    const head = document.createElement("div");
+    head.className = "sub-memory-cat";
+    head.textContent = "Viral Formulas";
+    parent.appendChild(head);
+    formulas.forEach((f) => {
+      const row = document.createElement("div");
+      row.className = "sub-memory-item";
+      const dot = document.createElement("span"); dot.className = "dot"; dot.textContent = "·";
+      const txt = document.createElement("span"); txt.className = "txt";
+      txt.innerHTML = `<b>${escHtml(f.name || "")}</b>${f.structure ? " — " + escHtml(f.structure) : ""}`;
+      row.appendChild(dot);
+      row.appendChild(txt);
+      parent.appendChild(row);
+    });
+  }
+
+  function renderItemRow({ sub, category, index, text, pinned, confidence }) {
+    const editKey = `${sub}|${category}|${index}`;
+    const isEditing = _subMemoryEditing.has(editKey);
     const row = document.createElement("div");
-    row.className = "perf-bar-row";
-    const lbl = document.createElement("span");
-    lbl.className = "perf-bar-label";
-    lbl.textContent = label;
-    const track = document.createElement("div");
-    track.className = "perf-bar-track";
-    const fill = document.createElement("div");
-    fill.className = "perf-bar-fill";
-    fill.style.width = Math.round((value / max) * 100) + "%";
-    track.appendChild(fill);
-    const val = document.createElement("span");
-    val.className = "perf-bar-value";
-    val.textContent = value + " avg";
-    row.appendChild(lbl);
-    row.appendChild(track);
-    row.appendChild(val);
+    row.className = "sub-memory-item" + (pinned ? " pinned" : "");
+
+    const dot = document.createElement("span"); dot.className = "dot"; dot.textContent = "·";
+    row.appendChild(dot);
+
+    if (isEditing) {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "sm-edit";
+      input.value = _subMemoryEditing.get(editKey) || text;
+      input.addEventListener("input", (e) => _subMemoryEditing.set(editKey, e.target.value));
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") commit();
+        if (e.key === "Escape") cancel();
+      });
+      row.appendChild(input);
+
+      const save = document.createElement("button");
+      save.className = "sm-btn-mini";
+      save.textContent = "Save";
+      save.addEventListener("click", commit);
+      row.appendChild(save);
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.className = "sm-btn-mini";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", cancel);
+      row.appendChild(cancelBtn);
+
+      async function commit() {
+        const val = _subMemoryEditing.get(editKey) || "";
+        _subMemoryEditing.delete(editKey);
+        try {
+          await chrome.runtime.sendMessage({
+            type: "memoryUpdateProfileItem",
+            sub, category, index, op: "edit", value: val,
+          });
+        } catch (_) {}
+        renderSubMemoryCards();
+      }
+      function cancel() {
+        _subMemoryEditing.delete(editKey);
+        renderSubMemoryCards();
+      }
+
+      setTimeout(() => input.focus(), 0);
+      return row;
+    }
+
+    const txt = document.createElement("span");
+    txt.className = "txt";
+    txt.textContent = text;
+    row.appendChild(txt);
+
+    if (confidence != null) {
+      const c = document.createElement("span");
+      c.className = "conf";
+      c.textContent = Math.round(confidence * 100) + "%";
+      row.appendChild(c);
+    }
+
+    // Pin/unpin only applies to object lists (whatWorks/whatFails).
+    if (category === "whatWorks" || category === "whatFails") {
+      const pinBtn = document.createElement("button");
+      pinBtn.className = "sm-btn-mini";
+      pinBtn.textContent = pinned ? "Unpin" : "Pin";
+      pinBtn.title = pinned ? "Stop protecting this item" : "Lock this item against distillation";
+      pinBtn.addEventListener("click", async () => {
+        try {
+          await chrome.runtime.sendMessage({
+            type: "memoryUpdateProfileItem",
+            sub, category, index, op: pinned ? "unpin" : "pin",
+          });
+        } catch (_) {}
+        renderSubMemoryCards();
+      });
+      row.appendChild(pinBtn);
+    }
+
+    const editBtn = document.createElement("button");
+    editBtn.className = "sm-btn-mini";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => {
+      _subMemoryEditing.set(editKey, text);
+      renderSubMemoryCards();
+    });
+    row.appendChild(editBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "sm-btn-mini";
+    delBtn.textContent = "✕";
+    delBtn.title = "Delete this item";
+    delBtn.addEventListener("click", async () => {
+      try {
+        await chrome.runtime.sendMessage({
+          type: "memoryUpdateProfileItem",
+          sub, category, index, op: "delete",
+        });
+      } catch (_) {}
+      renderSubMemoryCards();
+    });
+    row.appendChild(delBtn);
+
     return row;
   }
 
-  // ===== Best Time to Post =====
-  const besttimeResults = document.getElementById("besttime-results");
-  const besttimeUnknown = document.getElementById("besttime-unknown");
-
-  // Use event delegation as fallback — attaches to document so it always works
-  document.addEventListener("click", (e) => {
-    if (!e.target.closest("#besttime-btn")) return;
-    const sub = trendingSubreddit.value.trim().replace(/^r\//, "").toLowerCase();
-    if (!sub) { showToast("Enter a subreddit."); return; }
-
-    const data = PEAK_TIMES[sub];
-    besttimeResults.style.display = "none";
-    besttimeUnknown.style.display = "none";
-
-    if (!data) {
-      besttimeUnknown.style.display = "block";
-      return;
-    }
-
-    besttimeResults.innerHTML = "";
-    besttimeResults.style.display = "flex";
-
-    // Convert EST to local time
-    const estOffset = -5; // EST is UTC-5
-    const localOffset = -(new Date().getTimezoneOffset() / 60);
-    const diff = localOffset - estOffset;
-
-    function estToLocal(hour) {
-      return ((hour + diff) % 24 + 24) % 24;
-    }
-
-    function formatHour(h) {
-      const totalMinutes = Math.round(h * 60);
-      const hours = Math.floor(totalMinutes / 60) % 24;
-      const minutes = totalMinutes % 60;
-      const period = hours >= 12 ? "PM" : "AM";
-      const display = hours === 0 ? 12 : hours > 12 ? hours - 12 : hours;
-      return display + ":" + String(minutes).padStart(2, "0") + " " + period;
-    }
-
-    // Best time card
-    const bestCard = document.createElement("div");
-    bestCard.className = "besttime-card best";
-    const bestHeader = document.createElement("div");
-    bestHeader.className = "besttime-card-header";
-    bestHeader.textContent = "Best Time to Post";
-    const bestTime = document.createElement("div");
-    bestTime.className = "besttime-card-time";
-    bestTime.textContent = formatHour(estToLocal(data.best[0])) + " - " + formatHour(estToLocal(data.best[1]));
-    const bestNote = document.createElement("div");
-    bestNote.className = "besttime-card-note";
-    bestNote.textContent = data.note;
-    // ===== Improvement #12: Remind Me button =====
-    const remindBtn = document.createElement("button");
-    remindBtn.className = "pill-btn accent";
-    remindBtn.style.marginTop = "8px";
-    remindBtn.textContent = "Remind Me";
-    remindBtn.addEventListener("click", async () => {
-      remindBtn.disabled = true;
-      remindBtn.textContent = "Setting...";
-      try {
-        const localBestHour = estToLocal(data.best[0]);
-        const result = await chrome.runtime.sendMessage({
-          type: "setPostReminder",
-          subreddit: sub,
-          bestHour: localBestHour,
-          label: formatHour(localBestHour) + " - " + formatHour(estToLocal(data.best[1])),
-        });
-        if (result?.success) {
-          const targetDate = new Date(result.targetTime);
-          remindBtn.textContent = "Reminder set!";
-          showToast("Reminder set for " + targetDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-        } else {
-          remindBtn.textContent = "Failed";
-        }
-      } catch (_) {
-        remindBtn.textContent = "Failed";
-      }
-      setTimeout(() => { remindBtn.textContent = "Remind Me"; remindBtn.disabled = false; }, 3000);
-    });
-
-    bestCard.appendChild(bestHeader);
-    bestCard.appendChild(bestTime);
-    bestCard.appendChild(bestNote);
-    bestCard.appendChild(remindBtn);
-
-    // Worst time card
-    const worstCard = document.createElement("div");
-    worstCard.className = "besttime-card worst";
-    const worstHeader = document.createElement("div");
-    worstHeader.className = "besttime-card-header";
-    worstHeader.textContent = "Worst Time to Post";
-    const worstTime = document.createElement("div");
-    worstTime.className = "besttime-card-time";
-    worstTime.textContent = formatHour(estToLocal(data.worst[0])) + " - " + formatHour(estToLocal(data.worst[1]));
-    const worstNote = document.createElement("div");
-    worstNote.className = "besttime-card-note";
-    worstNote.textContent = "Low activity period — avoid posting here";
-    worstCard.appendChild(worstHeader);
-    worstCard.appendChild(worstTime);
-    worstCard.appendChild(worstNote);
-
-    // Timezone note
-    const tzNote = document.createElement("div");
-    tzNote.className = "besttime-card-note";
-    tzNote.style.marginTop = "8px";
-    tzNote.textContent = "Times shown in your local timezone (" + Intl.DateTimeFormat().resolvedOptions().timeZone + ")";
-
-    besttimeResults.appendChild(bestCard);
-    besttimeResults.appendChild(worstCard);
-    besttimeResults.appendChild(tzNote);
-  });
+  function escHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    })[c]);
+  }
 
   // ===== Keyboard Shortcuts (enhanced with Improvement #7) =====
   document.addEventListener("keydown", (e) => {
@@ -3491,5 +3723,697 @@ document.addEventListener("DOMContentLoaded", () => {
     toastEl.classList.add("show");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2000);
+  }
+
+  // ===== Settings tab (in-popup replacement for options.html) =====
+  // All sections live here: AI providers, Memory, Project, Personas, Premium.
+  // Each section is responsible for its own load/save; loadSettingsTab is
+  // the single entry point called when the tab activates.
+
+  const aiSavedList       = document.getElementById("ai-saved-list");
+  const aiSavedEmpty      = document.getElementById("ai-saved-empty");
+  const aiAddBtn          = document.getElementById("ai-add-btn");
+  const aiAddForm         = document.getElementById("ai-add-form");
+  const aiAddProvider     = document.getElementById("ai-add-provider");
+  enhanceSelect(aiAddProvider);
+  const aiAddUrlField     = document.getElementById("ai-add-url-field");
+  const aiAddUrl          = document.getElementById("ai-add-url");
+  const aiAddKey          = document.getElementById("ai-add-key");
+  const aiAddKeyLink      = document.getElementById("ai-add-key-link");
+  const aiAddModel        = document.getElementById("ai-add-model");
+  const aiAddModelOptions = document.getElementById("ai-add-model-options");
+  const aiAddCancel       = document.getElementById("ai-add-cancel");
+  const aiAddSave         = document.getElementById("ai-add-save");
+
+  let aiCatalog = null;   // populated lazily — provider definitions from background
+  let aiState   = null;   // { active, providers: {...} }
+
+  async function loadSettingsTab() {
+    await Promise.all([
+      refreshAiSection(),
+      loadMemorySettings(),
+      loadProjectSettings(),
+      loadPersonas(),
+      loadPremiumDisplay(),
+    ]);
+  }
+
+  // ----- AI providers -----
+
+  async function refreshAiSection() {
+    if (!aiCatalog) {
+      const cat = await chrome.runtime.sendMessage({ type: "aiGetCatalog" });
+      aiCatalog = cat?.catalog || {};
+      // Populate provider dropdown once.
+      aiAddProvider.innerHTML = "";
+      for (const [id, p] of Object.entries(aiCatalog)) {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = p.name + (p.localOnly ? " (local)" : "");
+        aiAddProvider.appendChild(opt);
+      }
+      refreshSelect(aiAddProvider);
+    }
+    const res = await chrome.runtime.sendMessage({ type: "aiGetProviders" });
+    aiState = res || { active: "", providers: {} };
+    renderSavedProviders();
+  }
+
+  function renderSavedProviders() {
+    aiSavedList.innerHTML = "";
+    const ids = Object.keys(aiState.providers);
+    if (ids.length === 0) {
+      if (aiSavedEmpty) aiSavedEmpty.style.display = "";
+      return;
+    }
+    if (aiSavedEmpty) aiSavedEmpty.style.display = "none";
+    // Active provider first; rest by addedAt desc.
+    ids.sort((a, b) => {
+      if (a === aiState.active) return -1;
+      if (b === aiState.active) return 1;
+      return (aiState.providers[b].addedAt || 0) - (aiState.providers[a].addedAt || 0);
+    });
+    for (const id of ids) {
+      aiSavedList.appendChild(buildSavedRow(id));
+    }
+  }
+
+  function buildSavedRow(id) {
+    const entry = aiState.providers[id];
+    const def = aiCatalog[id];
+    if (!def) return document.createComment("unknown provider " + id);
+    const isActive = aiState.active === id;
+    const row = document.createElement("div");
+    row.className = "ai-saved-row" + (isActive ? " active" : "");
+
+    const name = document.createElement("span");
+    name.className = "row-name";
+    name.textContent = def.name;
+    row.appendChild(name);
+
+    const model = document.createElement("span");
+    model.className = "row-model";
+    model.textContent = entry.model || def.defaultModel || "";
+    row.appendChild(model);
+
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+
+    if (isActive) {
+      // Active provider — show readiness badge instead of an action.
+      const ready = entry.hasKey || def.localOnly;
+      const badge = document.createElement("span");
+      badge.className = "ai-active-status" + (ready ? "" : " error");
+      badge.textContent = ready ? "Ready" : "Missing key";
+      actions.appendChild(badge);
+    } else {
+      const activate = document.createElement("button");
+      activate.className = "row-btn activate";
+      activate.textContent = "Use";
+      activate.title = "Set as active provider";
+      activate.addEventListener("click", async () => {
+        const res = await chrome.runtime.sendMessage({ type: "aiSetActive", id });
+        if (res?.ok) { await refreshAiSection(); showToast("Switched to " + def.name); }
+      });
+      actions.appendChild(activate);
+    }
+
+    const remove = document.createElement("button");
+    remove.className = "row-btn remove";
+    remove.textContent = "✕";
+    remove.title = "Remove this provider";
+    remove.addEventListener("click", async () => {
+      if (!confirm(`Remove ${def.name}?`)) return;
+      const res = await chrome.runtime.sendMessage({ type: "aiRemoveProvider", id });
+      if (res?.ok) { await refreshAiSection(); showToast("Removed " + def.name); }
+    });
+    actions.appendChild(remove);
+
+    row.appendChild(actions);
+    return row;
+  }
+
+  function refreshAddFormForProvider(id) {
+    const def = aiCatalog[id];
+    if (!def) return;
+    aiAddUrlField.style.display = def.needsUrl ? "" : "none";
+    aiAddKey.placeholder = def.keyHint || "API key";
+    aiAddKey.disabled = false;
+    aiAddModel.value = def.defaultModel || "";
+    aiAddModel.placeholder = def.defaultModel || "Model name";
+    aiAddModelOptions.innerHTML = "";
+    (def.models || []).forEach((m) => {
+      const o = document.createElement("option");
+      o.value = m;
+      aiAddModelOptions.appendChild(o);
+    });
+    if (def.keyUrl) {
+      aiAddKeyLink.href = def.keyUrl;
+      aiAddKeyLink.style.display = "";
+    } else {
+      aiAddKeyLink.style.display = "none";
+    }
+  }
+
+  aiAddBtn?.addEventListener("click", () => {
+    aiAddForm.style.display = "";
+    aiAddBtn.style.display = "none";
+    refreshAddFormForProvider(aiAddProvider.value);
+    aiAddKey.value = "";
+    aiAddUrl.value = "";
+    setTimeout(() => aiAddKey.focus(), 0);
+  });
+
+  aiAddCancel?.addEventListener("click", () => {
+    aiAddForm.style.display = "none";
+    aiAddBtn.style.display = "";
+  });
+
+  aiAddProvider?.addEventListener("change", () => refreshAddFormForProvider(aiAddProvider.value));
+
+  aiAddSave?.addEventListener("click", async () => {
+    const id = aiAddProvider.value;
+    const key = aiAddKey.value.trim();
+    const model = aiAddModel.value.trim() || (aiCatalog[id]?.defaultModel || "");
+    const url = aiCatalog[id]?.needsUrl ? aiAddUrl.value.trim() : undefined;
+    const def = aiCatalog[id];
+
+    if (!def) return;
+    if (def.needsUrl && !url) { showToast("URL required for custom provider"); return; }
+    if (!def.localOnly && !key) { showToast("API key required"); return; }
+
+    aiAddSave.disabled = true;
+    aiAddSave.textContent = "Saving…";
+    const res = await chrome.runtime.sendMessage({ type: "aiSaveProvider", id, key, model, url });
+    aiAddSave.disabled = false;
+    aiAddSave.textContent = "Save";
+    if (res?.ok) {
+      showToast("Saved " + def.name);
+      aiAddForm.style.display = "none";
+      aiAddBtn.style.display = "";
+      await refreshAiSection();
+    } else {
+      showToast(res?.error || "Save failed");
+    }
+  });
+
+  // ----- Memory settings -----
+
+  const memoryAutoDistill   = document.getElementById("memory-auto-distill");
+  const memoryModel         = document.getElementById("memory-model");
+  const memoryRetain        = document.getElementById("memory-retain");
+  enhanceSelect(memoryModel);
+  enhanceSelect(memoryRetain);
+  const memoryShowIndicator = document.getElementById("memory-show-indicator");
+  const memoryResetBtn      = document.getElementById("memory-reset-btn");
+  const memoryStatusEl      = document.getElementById("memory-status");
+
+  function showMemoryStatus(msg, type) {
+    if (!memoryStatusEl) return;
+    memoryStatusEl.textContent = msg;
+    memoryStatusEl.className = "settings-status " + (type || "");
+    setTimeout(() => { memoryStatusEl.className = "settings-status"; }, 3000);
+  }
+
+  async function loadMemorySettings() {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "memoryGetPrefs" });
+      const p = res?.prefs || {};
+      if (memoryAutoDistill) memoryAutoDistill.checked = p.autoDistill !== false;
+
+      // Distillation-model dropdown: one option per saved provider, no
+      // abstract "Gemini Flash" / "Active provider" wrappers. Stored
+      // value is the provider id. If the saved id no longer matches a
+      // provider (user removed it), we default the picker to the
+      // currently-active provider so the UI matches what will run.
+      if (memoryModel) {
+        const ai = await chrome.runtime.sendMessage({ type: "aiGetProviders" });
+        const cat = await chrome.runtime.sendMessage({ type: "aiGetCatalog" });
+        const providers = ai?.providers || {};
+        const catalog = cat?.catalog || {};
+        const ids = Object.keys(providers).sort((a, b) =>
+          (providers[b].addedAt || 0) - (providers[a].addedAt || 0)
+        );
+        memoryModel.innerHTML = "";
+        if (ids.length === 0) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "Add a provider first";
+          memoryModel.appendChild(opt);
+          memoryModel.disabled = true;
+        } else {
+          memoryModel.disabled = false;
+          for (const id of ids) {
+            const opt = document.createElement("option");
+            opt.value = id;
+            const name = catalog[id]?.name || id;
+            const model = providers[id].model || "";
+            opt.textContent = model ? `${name} · ${model}` : name;
+            memoryModel.appendChild(opt);
+          }
+        }
+        const stored = p.distillationModel;
+        const valid = stored && providers[stored];
+        memoryModel.value = valid ? stored : (ai?.active || ids[0] || "");
+        refreshSelect(memoryModel);
+      }
+
+      const retain = typeof p.retainEpisodicDays === "number" ? p.retainEpisodicDays : 90;
+      const opts = ["30", "90", "180", "0"];
+      if (memoryRetain) memoryRetain.value = opts.includes(String(retain)) ? String(retain) : "90";
+      if (memoryShowIndicator) memoryShowIndicator.checked = p.showInUi !== false;
+    } catch (_) {}
+  }
+
+  async function saveMemoryPref(patch) {
+    try {
+      await chrome.runtime.sendMessage({ type: "memorySetPrefs", patch });
+      showMemoryStatus("Saved.", "success");
+      refreshMemoryIndicator();
+    } catch (e) {
+      showMemoryStatus("Save failed: " + (e?.message || e), "error");
+    }
+  }
+
+  memoryAutoDistill?.addEventListener("change", () => saveMemoryPref({ autoDistill: !!memoryAutoDistill.checked }));
+  memoryModel?.addEventListener("change",        () => saveMemoryPref({ distillationModel: memoryModel.value }));
+  memoryShowIndicator?.addEventListener("change", () => saveMemoryPref({ showInUi: !!memoryShowIndicator.checked }));
+  memoryRetain?.addEventListener("change", () => {
+    const v = parseInt(memoryRetain.value, 10);
+    saveMemoryPref({
+      retainEpisodicDays: isNaN(v) ? 90 : v,
+      retainThreadDays: isNaN(v) ? 180 : Math.max(v * 2, v),
+    });
+  });
+
+  memoryResetBtn?.addEventListener("click", async () => {
+    if (!confirm("Wipe ALL memory? (episodic + sub profiles + thread). History stays.")) return;
+    await chrome.runtime.sendMessage({ type: "memoryResetAll" });
+    showMemoryStatus("Memory reset.", "success");
+    refreshMemoryIndicator();
+  });
+
+  // ----- Project (Promote-my-thing) -----
+
+  const projectName     = document.getElementById("project-name");
+  const projectUrl      = document.getElementById("project-url");
+  const projectPitch    = document.getElementById("project-pitch");
+  const projectAudience = document.getElementById("project-audience");
+  const projectDo       = document.getElementById("project-do");
+  const projectDont     = document.getElementById("project-dont");
+  const saveProjectBtn  = document.getElementById("save-project-btn");
+  const projectStatusEl = document.getElementById("project-status");
+
+  function showProjectStatus(msg, type) {
+    if (!projectStatusEl) return;
+    projectStatusEl.textContent = msg;
+    projectStatusEl.className = "settings-status " + (type || "");
+    setTimeout(() => { projectStatusEl.className = "settings-status"; }, 3000);
+  }
+
+  // ----- Multi-project: picker + new/delete -----
+
+  const projectPicker    = document.getElementById("project-picker");
+  enhanceSelect(projectPicker);
+  const projectNewBtn    = document.getElementById("project-new-btn");
+  const projectDeleteBtn = document.getElementById("project-delete-btn");
+
+  // "new" is the sentinel meaning "form is editing a brand-new project,
+  // not yet persisted". Picker shows "+ New project" for this value.
+  const NEW_PROJECT_VALUE = "__new__";
+
+  function clearProjectForm() {
+    if (projectName) projectName.value = "";
+    if (projectUrl) projectUrl.value = "";
+    if (projectPitch) projectPitch.value = "";
+    if (projectAudience) projectAudience.value = "";
+    if (projectDo) projectDo.value = "";
+    if (projectDont) projectDont.value = "";
+  }
+
+  function fillProjectForm(p) {
+    if (!p) { clearProjectForm(); return; }
+    if (projectName) projectName.value = p.name || "";
+    if (projectUrl) projectUrl.value = p.url || "";
+    if (projectPitch) projectPitch.value = p.pitch || "";
+    if (projectAudience) projectAudience.value = p.audience || "";
+    if (projectDo) projectDo.value = (p.doList || []).join("\n");
+    if (projectDont) projectDont.value = (p.dontList || []).join("\n");
+  }
+
+  async function populateProjectPicker(selectId) {
+    if (!projectPicker) return;
+    const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get(["projects", "activeProjectId"]);
+    const ids = Object.keys(projects).sort((a, b) =>
+      (projects[b].updatedAt || 0) - (projects[a].updatedAt || 0)
+    );
+
+    projectPicker.innerHTML = "";
+    ids.forEach((id) => {
+      const opt = document.createElement("option");
+      opt.value = id;
+      const p = projects[id];
+      opt.textContent = (p.name || p.pitch || "(unnamed)") + (id === activeProjectId ? " ★" : "");
+      projectPicker.appendChild(opt);
+    });
+    const newOpt = document.createElement("option");
+    newOpt.value = NEW_PROJECT_VALUE;
+    newOpt.textContent = ids.length === 0 ? "+ Create your first project" : "+ New project";
+    projectPicker.appendChild(newOpt);
+
+    const target = selectId || activeProjectId || (ids[0] || NEW_PROJECT_VALUE);
+    projectPicker.value = ids.includes(target) ? target : (ids[0] || NEW_PROJECT_VALUE);
+    refreshSelect(projectPicker);
+
+    // Update Delete button enabled state.
+    if (projectDeleteBtn) projectDeleteBtn.disabled = projectPicker.value === NEW_PROJECT_VALUE;
+  }
+
+  async function onProjectPickerChange() {
+    const id = projectPicker.value;
+    if (id === NEW_PROJECT_VALUE) {
+      clearProjectForm();
+      projectDeleteBtn.disabled = true;
+      return;
+    }
+    const { projects = {} } = await chrome.storage.local.get("projects");
+    fillProjectForm(projects[id] || null);
+    projectDeleteBtn.disabled = false;
+    // Switching in the picker also sets active — that's the user intent here.
+    await chrome.storage.local.set({ activeProjectId: id });
+    // Refresh option labels so the ★ moves.
+    await populateProjectPicker(id);
+  }
+
+  projectPicker?.addEventListener("change", onProjectPickerChange);
+
+  projectNewBtn?.addEventListener("click", () => {
+    if (projectPicker) projectPicker.value = NEW_PROJECT_VALUE;
+    clearProjectForm();
+    projectDeleteBtn.disabled = true;
+    setTimeout(() => projectName?.focus(), 0);
+  });
+
+  projectDeleteBtn?.addEventListener("click", async () => {
+    const id = projectPicker.value;
+    if (!id || id === NEW_PROJECT_VALUE) return;
+    const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get(["projects", "activeProjectId"]);
+    const name = projects[id]?.name || "this project";
+    if (!confirm(`Delete "${name}"?`)) return;
+    delete projects[id];
+    // If we deleted the active one, point activeProjectId at another or clear.
+    let nextActive = activeProjectId;
+    if (activeProjectId === id) nextActive = Object.keys(projects)[0] || "";
+    await chrome.storage.local.set({ projects, activeProjectId: nextActive });
+    await populateProjectPicker(nextActive);
+    if (projectPicker.value === NEW_PROJECT_VALUE) clearProjectForm();
+    else {
+      const refreshed = (await chrome.storage.local.get("projects")).projects || {};
+      fillProjectForm(refreshed[projectPicker.value]);
+    }
+    showToast("Project deleted");
+  });
+
+  async function loadProjectSettings() {
+    await populateProjectPicker();
+    if (projectPicker && projectPicker.value !== NEW_PROJECT_VALUE) {
+      const { projects = {} } = await chrome.storage.local.get("projects");
+      fillProjectForm(projects[projectPicker.value] || null);
+    } else {
+      clearProjectForm();
+    }
+  }
+
+  // Project import-from-URL
+  const projectImportBtn = document.getElementById("project-import-btn");
+  const projectImportStatus = document.getElementById("project-import-status");
+
+  function showImportStatus(msg, type) {
+    if (!projectImportStatus) return;
+    projectImportStatus.textContent = msg;
+    projectImportStatus.className = "settings-status " + (type || "");
+  }
+
+  projectImportBtn?.addEventListener("click", async () => {
+    const url = (projectUrl?.value || "").trim();
+    if (!url) { showImportStatus("Enter a URL first.", "error"); return; }
+
+    projectImportBtn.disabled = true;
+    const orig = projectImportBtn.textContent;
+    projectImportBtn.textContent = "Reading…";
+    showImportStatus("Fetching page and asking AI…");
+
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "projectImportFromUrl", url });
+      if (!res?.ok) {
+        showImportStatus(res?.error || "Import failed.", "error");
+        return;
+      }
+      // Import always starts a fresh project entry — never overwrites an
+      // existing one. Switch the picker to "+ New" and fill the form;
+      // user reviews and hits Save to persist.
+      if (projectPicker) projectPicker.value = NEW_PROJECT_VALUE;
+      if (projectDeleteBtn) projectDeleteBtn.disabled = true;
+      const p = res.project;
+      if (projectName) projectName.value = p.name || "";
+      if (projectUrl) projectUrl.value = url;
+      if (projectPitch) projectPitch.value = p.pitch || "";
+      if (projectAudience) projectAudience.value = p.audience || "";
+      if (projectDo) projectDo.value = (p.doList || []).join("\n");
+      if (projectDont) projectDont.value = (p.dontList || []).join("\n");
+      showImportStatus("Imported as a new project. Review and Save.", "success");
+    } catch (e) {
+      showImportStatus("Import failed: " + (e?.message || e), "error");
+    } finally {
+      projectImportBtn.disabled = false;
+      projectImportBtn.textContent = orig;
+    }
+  });
+
+  saveProjectBtn?.addEventListener("click", async () => {
+    const pitch = (projectPitch?.value || "").trim();
+    if (!pitch) { showProjectStatus("Pitch is required.", "error"); return; }
+    const { projects = {} } = await chrome.storage.local.get("projects");
+    const picked = projectPicker?.value || NEW_PROJECT_VALUE;
+    const isNew = picked === NEW_PROJECT_VALUE || !projects[picked];
+    const id = isNew
+      ? ("proj_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6))
+      : picked;
+    const splitLines = (s) => (s || "").split("\n").map((l) => l.trim()).filter(Boolean);
+    const project = {
+      id,
+      name: (projectName?.value || "").trim(),
+      url: (projectUrl?.value || "").trim(),
+      pitch,
+      audience: (projectAudience?.value || "").trim(),
+      doList: splitLines(projectDo?.value),
+      dontList: splitLines(projectDont?.value),
+      createdAt: projects[id]?.createdAt || Date.now(),
+      updatedAt: Date.now(),
+    };
+    projects[id] = project;
+    // First-ever save also becomes active; subsequent saves keep whatever
+    // was active (user can change via the picker).
+    const { activeProjectId = "" } = await chrome.storage.local.get("activeProjectId");
+    const nextActive = activeProjectId || id;
+    await chrome.storage.local.set({ projects, activeProjectId: nextActive });
+    await populateProjectPicker(id);
+    showProjectStatus(isNew ? "Created." : "Saved.", "success");
+  });
+
+  // ----- Premium -----
+
+  const planBadge       = document.getElementById("plan-badge");
+  const planDetail      = document.getElementById("plan-detail");
+  const licenseKeyInput = document.getElementById("license-key");
+  const activateBtn     = document.getElementById("activate-btn");
+  const licenseStatusEl = document.getElementById("license-status");
+
+  function showLicenseStatus(msg, type) {
+    if (!licenseStatusEl) return;
+    licenseStatusEl.textContent = msg;
+    licenseStatusEl.className = "settings-status " + (type || "");
+    setTimeout(() => { licenseStatusEl.className = "settings-status"; }, 3000);
+  }
+
+  async function loadPremiumDisplay() {
+    const { licenseKey, isPremium } = await chrome.storage.local.get(["licenseKey", "isPremium"]);
+    if (licenseKeyInput && licenseKey) licenseKeyInput.value = licenseKey;
+    if (planBadge && planDetail) {
+      if (isPremium) {
+        planBadge.textContent = "PRO";
+        planBadge.className = "plan-badge pro";
+        planDetail.textContent = "Unlimited generations";
+      } else {
+        planBadge.textContent = "FREE PLAN";
+        planBadge.className = "plan-badge free";
+        planDetail.textContent = FREE_DAILY_LIMIT_TEXT;
+      }
+    }
+  }
+  const FREE_DAILY_LIMIT_TEXT = "15 generations/day";
+
+  activateBtn?.addEventListener("click", async () => {
+    const key = (licenseKeyInput?.value || "").trim();
+    if (!key) { showLicenseStatus("Enter a license key.", "error"); return; }
+    if (!/^KF-[A-Za-z0-9]{17,}$/.test(key)) {
+      showLicenseStatus("Invalid key format (KF-... 17+ chars).", "error");
+      return;
+    }
+    activateBtn.disabled = true;
+    const orig = activateBtn.textContent;
+    activateBtn.textContent = "Validating…";
+    try {
+      const result = await chrome.runtime.sendMessage({ type: "validateLicense", licenseKey: key });
+      if (result?.valid) {
+        showLicenseStatus("Premium activated.", "success");
+        await loadPremiumDisplay();
+      } else {
+        showLicenseStatus(result?.error || "Invalid license.", "error");
+      }
+    } catch (e) {
+      showLicenseStatus("Validation failed.", "error");
+    } finally {
+      activateBtn.disabled = false;
+      activateBtn.textContent = orig;
+    }
+  });
+
+  // Personas: form was hidden by default in new layout — show on click.
+  const personaToggleForm = document.getElementById("persona-toggle-form");
+  const personaForm = document.getElementById("persona-form");
+  enhanceSelect(document.getElementById("persona-kind"));
+  const personaCancelBtn = document.getElementById("persona-cancel-btn");
+  personaToggleForm?.addEventListener("click", () => {
+    if (personaForm) personaForm.style.display = personaForm.style.display === "none" ? "" : "none";
+  });
+  personaCancelBtn?.addEventListener("click", () => {
+    if (personaForm) personaForm.style.display = "none";
+  });
+
+  // Persona suggestions from memory
+  const personaSuggestBtn    = document.getElementById("persona-suggest-btn");
+  const personaSuggestStatus = document.getElementById("persona-suggest-status");
+  const personaSuggestList   = document.getElementById("persona-suggest-list");
+
+  function setSuggestStatus(msg, type) {
+    if (!personaSuggestStatus) return;
+    personaSuggestStatus.textContent = msg;
+    personaSuggestStatus.className = "settings-status " + (type || "");
+  }
+
+  personaSuggestBtn?.addEventListener("click", async () => {
+    personaSuggestBtn.disabled = true;
+    const orig = personaSuggestBtn.textContent;
+    personaSuggestBtn.textContent = "Thinking…";
+    setSuggestStatus("Reading your sub memory and asking the AI…");
+    personaSuggestList.innerHTML = "";
+
+    try {
+      // Pass current Reddit post comments if we have them — gives the
+      // suggestor real voice samples from the thread the user is on.
+      const currentPost = (lastPageData && Array.isArray(lastPageData.allComments) && lastPageData.allComments.length)
+        ? {
+            sub: lastPageData.subreddit || "",
+            title: lastPageData.postTitle || "",
+            comments: lastPageData.allComments.slice(0, 10),
+          }
+        : null;
+      const res = await chrome.runtime.sendMessage({ type: "personasSuggestFromMemory", currentPost });
+      if (!res?.ok) {
+        setSuggestStatus(res?.error || "Couldn't suggest.", "error");
+        return;
+      }
+      if (!res.personas?.length) {
+        setSuggestStatus("No suggestions returned. Generate on more subs first.", "error");
+        return;
+      }
+      setSuggestStatus(`Got ${res.personas.length} suggestions. Save the ones you like.`, "success");
+      res.personas.forEach((p) => personaSuggestList.appendChild(buildSuggestedPersonaCard(p)));
+    } catch (e) {
+      setSuggestStatus("Failed: " + (e?.message || e), "error");
+    } finally {
+      personaSuggestBtn.disabled = false;
+      personaSuggestBtn.textContent = orig;
+    }
+  });
+
+  function buildSuggestedPersonaCard(p) {
+    const card = document.createElement("div");
+    card.className = "persona-suggest-card";
+
+    const head = document.createElement("div");
+    head.className = "persona-suggest-head";
+    const name = document.createElement("span");
+    name.className = "persona-suggest-name";
+    name.textContent = p.name;
+    head.appendChild(name);
+
+    // Kind badge — surface promote-kind so the user can see at a glance
+    // which suggestions will pitch a project vs reply generically.
+    const kindBadge = document.createElement("span");
+    kindBadge.className = "persona-suggest-kind " + (p.kind === "promote" ? "promote" : "general");
+    kindBadge.textContent = p.kind === "promote" ? "🎯 promote" : "general";
+    head.appendChild(kindBadge);
+
+    const fit = document.createElement("span");
+    fit.className = "persona-suggest-fit";
+    fit.textContent = p.fitsSubs?.length ? `fits: ${p.fitsSubs.map((s) => "r/" + s).join(", ")}` : "";
+    head.appendChild(fit);
+
+    const actions = document.createElement("div");
+    actions.className = "persona-suggest-actions";
+    const saveBtn = document.createElement("button");
+    saveBtn.className = "save";
+    saveBtn.textContent = "Save";
+    saveBtn.addEventListener("click", async () => {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saved";
+      const persona = {
+        id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
+        name: p.name,
+        kind: p.kind === "promote" ? "promote" : "general",
+        description: p.description,
+        age: p.age,
+        interests: p.interests,
+        quirks: p.quirks,
+        fitsSubs: Array.isArray(p.fitsSubs) ? p.fitsSubs : [],
+        styles: Array.isArray(p.styles) && p.styles.length === 4 ? p.styles : [],
+      };
+      const { personas = [] } = await chrome.storage.local.get("personas");
+      personas.push(persona);
+      await chrome.storage.local.set({ personas });
+      loadPersonas();
+      populatePersonaSelect();
+      showToast(`Saved "${p.name}"`);
+      card.style.opacity = "0.6";
+    });
+    const dismissBtn = document.createElement("button");
+    dismissBtn.textContent = "✕";
+    dismissBtn.title = "Dismiss";
+    dismissBtn.addEventListener("click", () => card.remove());
+    actions.appendChild(saveBtn);
+    actions.appendChild(dismissBtn);
+    head.appendChild(actions);
+
+    card.appendChild(head);
+
+    if (p.description) {
+      const desc = document.createElement("div");
+      desc.className = "persona-suggest-desc";
+      desc.textContent = p.description;
+      card.appendChild(desc);
+    }
+    const metaBits = [];
+    if (p.age) metaBits.push(`<b>Age</b> ${escHtml(p.age)}`);
+    if (p.interests) metaBits.push(`<b>Interests</b> ${escHtml(p.interests)}`);
+    if (p.quirks) metaBits.push(`<b>Quirks</b> ${escHtml(p.quirks)}`);
+    if (metaBits.length) {
+      const meta = document.createElement("div");
+      meta.className = "persona-suggest-meta";
+      meta.innerHTML = metaBits.join(" · ");
+      card.appendChild(meta);
+    }
+    return card;
   }
 });

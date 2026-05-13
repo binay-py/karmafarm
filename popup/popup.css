@@ -134,9 +134,9 @@ body {
 }
 
 .header-btn {
-  background: rgba(255,255,255,0.15);
+  background: rgba(255,255,255,0.28);
   backdrop-filter: blur(10px);
-  border: 1px solid rgba(255,255,255,0.2);
+  border: 1px solid rgba(255,255,255,0.35);
   color: #fff;
   width: 32px;
   height: 32px;
@@ -160,106 +160,49 @@ body {
   z-index: 1;
 }
 
-.header-btn:hover { background: rgba(255,255,255,0.3); transform: scale(1.05); }
+.header-btn:hover { background: rgba(255,255,255,0.45); transform: scale(1.05); }
 
-/* The gear glyph (⚙) renders visually smaller than the sun (☀) at the same
-   font-size; bump it so the two icons read at the same weight. */
-#settings-btn { font-size: 18px; }
+/* ===== Read Page Button (header icon) — state lives in the dot, not bg swap */
+.header-btn--read svg { stroke: #fff; transition: stroke 0.2s; }
+.header-btn--read.not-reddit { opacity: 0.5; cursor: not-allowed; }
+.header-btn--read:disabled { cursor: wait; opacity: 0.6; }
 
-/* ===== Read Page Button ===== */
-.read-page-btn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 11px;
-  margin-bottom: 16px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--accent);
-  background: var(--accent-bg);
-  border: 2px dashed rgba(255,69,0,0.3);
-  border-radius: var(--r);
-  cursor: pointer;
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+/* Spin: popup.js adds .spinning for ≥700ms so the rotation is perceptible. */
+@keyframes kf-spin-cw { to { transform: rotate(360deg); } }
+.header-btn--read.spinning svg {
+  animation: kf-spin-cw 0.7s linear infinite;
+  transform-origin: center;
 }
 
-.read-page-btn:hover {
-  background: var(--accent);
-  color: #fff;
-  border-style: solid;
-  border-color: var(--accent);
-  box-shadow: var(--shadow-glow);
-  transform: translateY(-1px);
-}
-
-.read-page-btn:hover svg { stroke: #fff; }
-
-.read-page-btn svg {
-  stroke: var(--accent);
-  transition: stroke 0.2s;
-}
-
-.read-page-btn:disabled {
-  opacity: 0.5;
-  cursor: wait;
-}
-
-.read-page-btn.loaded {
-  border-style: solid;
-  border-width: 1px;
-  background: var(--green-bg);
-  border-color: rgba(16,185,129,0.35);
-  color: var(--green);
-  /* Compact strip once a page is loaded — the call-to-action is over,
-     this is now a status indicator + refresh control. */
-  padding: 6px 12px;
-  margin-bottom: 14px;
-  font-size: 12px;
-  font-weight: 600;
-  justify-content: flex-start;
-}
-
-.read-page-btn.loaded svg {
-  stroke: var(--green);
-  width: 13px;
-  height: 13px;
-}
-.read-page-btn.loaded:hover {
-  background: var(--green);
-  color: #fff;
-  box-shadow: 0 0 12px rgba(16,185,129,0.25);
-  transform: none;
-}
-.read-page-btn.loaded:hover svg { stroke: #fff; }
-
-/* ===== Improvement #3: Not-Reddit + green dot states ===== */
-.read-page-btn.not-reddit {
-  border-color: var(--text2);
-  color: var(--text2);
-  opacity: 0.6;
-  border-style: solid;
-}
-
-.read-page-btn.loaded::before {
-  content: "";
-  width: 6px;
-  height: 6px;
+/* Status dot: bottom-right corner. font-size:0 + transparent color prevent text leak. */
+.read-status-dot {
+  position: absolute;
+  bottom: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--green);
-  box-shadow: 0 0 6px var(--green);
-  flex-shrink: 0;
+  background: var(--green, #10b981);
+  box-shadow: 0 0 0 1.5px var(--accent, #ff4500);
+  pointer-events: none;
+  overflow: hidden;
+  font-size: 0;
+  color: transparent;
 }
+.header-btn--read.errored .read-status-dot { background: var(--red, #ef4444); }
+.header-btn--read { position: relative; }
 
-.read-page-btn.errored {
-  border-color: var(--red);
-  color: var(--red);
-}
-
-.read-status-badge {
-  font-size: 10px;
-  font-weight: 700;
+/* Hide the label visually but keep it for screen readers + popup.js writes. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* ===== Tabs ===== */
@@ -304,12 +247,6 @@ body {
 
 /* One-line orienting hint at the top of a tab so the purpose is obvious
    before the user reads any controls. */
-.tab-intro {
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--text2);
-  margin-bottom: 10px;
-}
 
 /* ===== Mode Bar ===== */
 .mode-bar {
@@ -342,17 +279,12 @@ body {
 }
 
 /* ===== Inputs ===== */
-.input-row {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 6px;
-}
 
 .input-main {
   flex: 1;
 }
 
-input[type="text"], textarea, select {
+input[type="text"], input[type="password"], textarea, select {
   width: 100%;
   padding: 10px 14px;
   font-size: 13px;
@@ -367,49 +299,37 @@ input[type="text"], textarea, select {
 }
 
 textarea {
-  resize: none;
+  resize: vertical;
   margin-bottom: 16px;
   scrollbar-width: thin;
   scrollbar-color: var(--text2) transparent;
 }
 
-/* Collapsed peek shown when the topic is auto-filled from a Reddit page.
-   Click the row or the Edit button to expand to the full textarea. */
-.topic-peek {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  margin-bottom: 16px;
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  border-radius: var(--r);
-  cursor: pointer;
-  box-shadow: var(--shadow-sm);
-  transition: border-color 0.2s;
+/* Specifically size the Topic textarea — it carries auto-filled Reddit
+   context (post + top comments + thread), so it needs breathing room. */
+#topic {
+  min-height: 140px;
+  max-height: 320px;
+  line-height: 1.45;
 }
-.topic-peek:hover { border-color: var(--accent); }
-.topic-peek-text {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+
+/* The user-intent textarea is the user's actual angle — distinct from
+   the auto-filled page context. Small by default, accent-tinted border
+   so it reads as the "you type here" field. */
+#user-intent {
+  min-height: 44px;
+  max-height: 180px;
+  line-height: 1.4;
+  font-size: 13px;
+  border-color: var(--accent-bg);
+  background: linear-gradient(0deg, var(--surface), var(--surface));
+  margin-bottom: 8px;
 }
-.topic-peek-edit {
-  flex-shrink: 0;
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  padding: 2px 6px;
-  border-radius: var(--r-sm);
+#user-intent:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-bg);
 }
-.topic-peek-edit:hover { background: var(--accent-bg); }
+
 textarea::-webkit-scrollbar { width: 6px; }
 textarea::-webkit-scrollbar-track { background: transparent; }
 textarea::-webkit-scrollbar-thumb {
@@ -425,182 +345,9 @@ input:focus, textarea:focus, select:focus {
 }
 input::placeholder, textarea::placeholder { color: var(--text2); opacity: 0.5; }
 
-/* ===== Flavor Toggle (Phase 4) ===== */
-.flavor-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 0 4px 0;
-  font-size: 12px;
-}
 
-.flavor-label {
-  font-weight: 700;
-  color: var(--text2);
-  letter-spacing: 0.2px;
-}
-
-.flavor-opt {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.flavor-opt input[type="radio"] {
-  accent-color: var(--accent);
-}
-
-.flavor-opt > span:not(.pro-lock-badge) {
-  font-weight: 600;
-  color: var(--text);
-}
-
-/* ===== Promote Block (Phase 4) ===== */
-.promote-block {
-  margin-top: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-
-.promote-project-preview {
-  font-size: 11.5px;
-  color: var(--text2);
-  padding: 8px 10px;
-  background: var(--accent-bg);
-  border-radius: var(--r-sm);
-  margin-bottom: 8px;
-  line-height: 1.5;
-}
-
-.promote-project-preview .preview-name {
-  font-weight: 700;
-  color: var(--accent);
-}
-
-.promote-project-preview .preview-empty {
-  font-style: italic;
-}
-
-.promote-style-picker {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 8px;
-}
-
-.promo-style-btn {
-  flex: 1;
-  padding: 6px 4px;
-  font-size: 10.5px;
-  font-weight: 700;
-  border: 1.5px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--text2);
-  cursor: pointer;
-  transition: all 0.2s;
-}
-.promo-style-btn:hover { color: var(--text); border-color: var(--accent); }
-.promo-style-btn.active {
-  background: var(--accent);
-  color: #fff;
-  border-color: var(--accent);
-}
-
-.promote-rules {
-  font-size: 10.5px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.promote-rules-empty {
-  color: var(--text2);
-  font-style: italic;
-  font-size: 11px;
-}
-.promote-rule-chip {
-  padding: 3px 8px;
-  border-radius: var(--r-pill);
-  background: var(--surface2);
-  color: var(--text2);
-  font-weight: 600;
-  font-size: 10.5px;
-  line-height: 1.4;
-}
-.promote-rule-chip.forbids-promo {
-  background: var(--red-bg);
-  color: var(--red);
-  border: 1px solid var(--red);
-}
 
 /* Input with embedded icon button (e.g. subreddit + fav star) */
-.input-with-icon {
-  position: relative;
-  flex: 1;
-  width: 100%;
-}
-
-.input-with-icon .input-main {
-  padding-right: 44px;
-}
-
-.input-icon-btn {
-  position: absolute;
-  right: 5px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 30px;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 16px;
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--yellow);
-  cursor: pointer;
-  transition: background 0.2s, transform 0.15s;
-}
-
-.input-icon-btn:hover {
-  background: var(--yellow-bg);
-  transform: translateY(-50%) scale(1.08);
-}
-
-.input-icon-btn:active {
-  transform: translateY(-50%) scale(0.95);
-}
-
-/* ===== Fav Subs ===== */
-.fav-subs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 8px;
-}
-
-.fav-sub-chip {
-  padding: 2px 9px;
-  font-size: 10.5px;
-  font-weight: 600;
-  border: none;
-  border-radius: var(--r-pill);
-  background: var(--accent-bg);
-  color: var(--accent);
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.fav-sub-chip:hover {
-  background: var(--accent);
-  color: #fff;
-  transform: translateY(-1px);
-  box-shadow: 0 2px 8px var(--accent-glow);
-}
-
-/* ===== Section Bar ===== */
 .section-bar {
   display: flex;
   align-items: center;
@@ -619,10 +366,6 @@ input::placeholder, textarea::placeholder { color: var(--text2); opacity: 0.5; }
   gap: 6px;
 }
 
-.section-actions {
-  display: flex;
-  gap: 8px;
-}
 
 /* ===== Badges ===== */
 .badge {
@@ -692,9 +435,6 @@ input::placeholder, textarea::placeholder { color: var(--text2); opacity: 0.5; }
   box-shadow: 0 0 0 3px rgba(255,69,0,0.08);
 }
 
-.comment-item.replied { opacity: 0.45; }
-.comment-item.replied:hover { opacity: 0.75; }
-
 .comment-item-header {
   display: flex;
   align-items: center;
@@ -725,7 +465,6 @@ input::placeholder, textarea::placeholder { color: var(--text2); opacity: 0.5; }
 body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 .comment-tag.link { background: var(--blue-bg); color: var(--blue); }
 .comment-tag.quote { background: var(--yellow-bg); color: var(--yellow); }
-.comment-tag.replied { background: var(--purple); color: #fff; }
 .comment-tag.sentiment-friendly { background: var(--green-bg); color: var(--green); }
 .comment-tag.sentiment-hostile { background: var(--red-bg); color: var(--red); }
 .comment-tag.sentiment-sarcastic { background: var(--yellow-bg); color: var(--yellow); }
@@ -804,87 +543,52 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   color: var(--text2);
 }
 
-/* ===== Advanced Options ===== */
-.advanced-toggle {
-  margin-bottom: 4px;
-  font-size: 11px;
-}
-
-.advanced-toggle::after {
-  content: ' +';
-}
-
-.advanced-toggle.open::after {
-  content: ' -';
-}
-
-.advanced-options {
-  margin-bottom: 12px;
-  padding: 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r);
-  animation: fadeInScale 0.2s ease;
-  box-shadow: var(--shadow-sm);
-}
-
-.options-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: start;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-
-.options-grid select {
-  padding: 7px 8px;
-  font-size: 12px;
-}
-
-.options-grid .pro-feature-wrap {
-  width: 100%;
-}
-
-.options-grid .pro-feature-wrap select {
-  width: 100%;
-}
-
-/* ===== Quick Reactions ===== */
+/* ===== Persona row + per-persona styles ===== */
 .quick-reactions {
   margin-bottom: 12px;
-}
-
-.reaction-btns {
   display: flex;
-  gap: 5px;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.reaction-btn {
-  flex: 1;
-  padding: 7px 4px;
-  font-size: 10.5px;
-  font-weight: 700;
-  border: 1.5px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--surface);
+/* Persona selector (dropdown) + descriptions */
+#persona-select { width: 100%; }
+.persona-desc {
+  margin: 0 2px;
+  font-size: 11px;
   color: var(--text2);
-  cursor: pointer;
-  transition: all 0.2s;
-  text-align: center;
+  font-style: italic;
+  line-height: 1.35;
+}
+.persona-style-desc {
+  margin: 0 2px;
+  font-size: 10.5px;
+  color: var(--text2);
+  line-height: 1.35;
 }
 
-.reaction-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-  transform: translateY(-1px);
+/* Mood label sitting above the stance chips — gives a clear visual break
+   between persona selection (dropdown + description) and the mood/stance
+   row. Auto-hidden via inline style when no persona is picked (JS toggles
+   it inside renderStyleChips, parallel to how the chips row itself fills). */
+.persona-mood-label {
+  margin-top: 6px;
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--text2);
 }
+/* Empty placeholders shouldn't consume layout space — and crucially,
+   removing them from the flex flow also drops the parent's `gap`
+   contribution between them and their neighbours. */
+.persona-desc:empty,
+.persona-style-desc:empty,
+#persona-project-row[style*="display: none"] { display: none; }
+.persona-project-row { margin: 2px 0; }
+.persona-project-row select { width: 100%; }
+/* Legacy chip styles kept for now in case anything still references them */
 
-.reaction-btn.active {
-  border-color: var(--accent);
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  color: #fff;
-  box-shadow: 0 2px 10px var(--accent-glow);
-}
 
 /* ===== Rules Warning ===== */
 .rules-warning {
@@ -899,6 +603,117 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 }
 
 /* ===== Buttons ===== */
+/* ===== Context card — sub + post title display (or input fallback) ===== */
+.context-card {
+  margin-bottom: 10px;
+}
+.context-display {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1.5px solid var(--accent);
+  border-radius: var(--r);
+  overflow: hidden;
+}
+.context-sub {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+}
+.context-title {
+  flex: 1;
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.context-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.context-input .input-main { flex: 1; }
+
+/* ===== Field label (e.g. "PERSONAS  (3)" with count badge) ===== */
+.field-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 2px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--text2);
+}
+.field-label-count {
+  font-size: 10px;
+  font-weight: 800;
+  background: var(--accent);
+  color: #fff;
+  padding: 1px 8px;
+  border-radius: 999px;
+  letter-spacing: 0;
+}
+
+/* ===== Composer — user-intent textarea + Generate button as one card ===== */
+.composer {
+  display: flex;
+  flex-direction: column;
+  border: 1.5px solid var(--accent);
+  border-radius: var(--r);
+  background: var(--surface);
+  margin: 8px 0 12px;
+  overflow: hidden;
+  transition: box-shadow 0.2s;
+}
+.composer:focus-within {
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+.composer textarea {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  resize: none;
+  padding: 10px 12px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+  outline: none;
+  box-shadow: none;
+  min-height: 56px;
+}
+.composer textarea::placeholder { color: var(--text2); opacity: 0.6; }
+.composer-btn {
+  width: 100%;
+  padding: 11px 12px;
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent2) 100%);
+  border: none;
+  border-top: 1.5px solid var(--accent);  /* separator inside the card */
+  border-radius: 0;
+  cursor: pointer;
+  letter-spacing: 0.3px;
+  transition: filter 0.2s;
+  font-family: inherit;
+}
+.composer-btn:hover { filter: brightness(1.06); }
+.composer-btn:active { filter: brightness(0.95); }
+.composer-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .primary-btn {
   width: 100%;
   padding: 12px;
@@ -1011,31 +826,7 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   animation: spin 0.6s linear infinite;
 }
 
-/* ===== Regen Row ===== */
-.regen-row {
-  display: flex;
-  gap: 6px;
-  margin: 14px 0;
-  align-items: center;
-}
-
-.refine-input {
-  flex: 1;
-  padding: 8px 12px;
-  font-size: 11px;
-  border: 1.5px solid var(--border);
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  color: var(--text);
-  outline: none;
-  min-width: 0;
-  box-shadow: var(--shadow-sm);
-}
-
-.refine-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-bg);
-}
+/* Regen-row + refine-input removed — composer handles both flows now. */
 
 /* ===== Results ===== */
 .result-card {
@@ -1156,6 +947,55 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 .act-btn.green:hover { filter: brightness(1.1); color: #fff; }
 .act-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 
+/* One-primary CTA layout. The orange "Post to Reddit" / "Reply" button
+   takes the full row width; icon buttons (copy / copy-title / copy-body)
+   sit to the right as compact 28x28 squares. */
+.result-actions.one-primary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.act-btn.cta-full {
+  flex: 1;
+  padding: 9px 14px;
+  font-size: 12px;
+}
+.act-btn.icon-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--r-sm);
+}
+.act-btn.icon-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.act-btn.icon-btn svg { display: block; }
+
+/* Result-card action row after a successful direct-API submit. The buttons
+   collapse into a single ✓ Posted + View-post pair, signalling the work
+   is done without closing the popup. */
+.result-actions.submit-success {
+  background: var(--green-bg, rgba(16,185,129,0.1));
+  border: 1px solid rgba(16,185,129,0.3);
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+}
+.submit-success-mark {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--green, #10b981);
+  margin-right: auto;
+}
+
 /* ===== Full Post Card ===== */
 .fullpost-card {
   border-left: 3px solid var(--accent);
@@ -1179,7 +1019,21 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   text-transform: uppercase;
   letter-spacing: 1px;
   color: var(--accent);
+}
+
+/* Section header — label on the left, copy icon on the right. The icon
+   is anchored to the title/body it copies, not piled at the card footer. */
+.fullpost-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 4px;
+}
+.fullpost-section-header .icon-btn {
+  padding: 2px 6px;
+  min-height: 0;
+  line-height: 1;
 }
 
 /* ===== Edit Mode ===== */
@@ -1246,225 +1100,6 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   animation: fadeIn 0.2s ease;
 }
 
-/* ===== Discover Tab ===== */
-.btn-row {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-
-.trending-results {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.trending-card {
-  padding: 12px 14px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r);
-  cursor: pointer;
-  transition: all 0.2s;
-  animation: fadeInScale 0.3s ease both;
-  box-shadow: var(--shadow-sm);
-}
-
-.trending-card:hover {
-  border-color: var(--accent);
-  transform: translateX(3px);
-  box-shadow: var(--shadow-md);
-}
-.trending-card-title { font-size: 13px; font-weight: 700; margin-bottom: 3px; }
-.trending-card-desc { font-size: 11px; color: var(--text2); line-height: 1.3; }
-
-/* ===== Best Time ===== */
-.besttime-results {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.besttime-card {
-  padding: 14px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r);
-  border-left: 4px solid;
-  box-shadow: var(--shadow-sm);
-}
-
-.besttime-card.best { border-left-color: var(--green); }
-.besttime-card.worst { border-left-color: var(--red); }
-.besttime-card-header { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
-.besttime-card.best .besttime-card-header { color: var(--green); }
-.besttime-card.worst .besttime-card-header { color: var(--red); }
-.besttime-card-time { font-size: 20px; font-weight: 900; }
-.besttime-card-note { font-size: 10px; color: var(--text2); margin-top: 3px; }
-
-/* ===== Stats ===== */
-.stats-row {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 14px;
-}
-
-.stat {
-  flex: 1;
-  text-align: center;
-  padding: 12px 4px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r);
-  box-shadow: var(--shadow-sm);
-  transition: all 0.2s;
-}
-
-.stat:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-md);
-}
-
-.stat-num {
-  display: block;
-  font-size: 22px;
-  font-weight: 900;
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-.stat-lbl {
-  font-size: 9px;
-  font-weight: 700;
-  text-transform: uppercase;
-  color: var(--text2);
-  letter-spacing: 0.5px;
-}
-
-.stats-subreddits {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-bottom: 14px;
-}
-
-.stats-sub-chip {
-  padding: 4px 12px;
-  font-size: 10px;
-  font-weight: 700;
-  border-radius: var(--r-pill);
-  background: var(--accent-bg);
-  color: var(--accent);
-}
-
-.stats-sub-chip .chip-count {
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  color: #fff;
-  padding: 0 6px;
-  border-radius: var(--r-pill);
-  margin-left: 4px;
-  font-size: 9px;
-}
-
-/* ===== Improvement #8: History Filters ===== */
-.history-filters {
-  display: flex;
-  gap: 5px;
-  margin-bottom: 10px;
-}
-
-.filter-pill {
-  padding: 5px 12px;
-  font-size: 10px;
-  font-weight: 700;
-  border: 1.5px solid var(--border);
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  color: var(--text2);
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.filter-pill:hover { border-color: var(--accent); color: var(--accent); }
-.filter-pill.active {
-  background: var(--accent);
-  color: #fff;
-  border-color: var(--accent);
-}
-
-/* ===== Improvement #10: Performance Tracking ===== */
-.performance-section { margin-top: 4px; }
-
-.performance-charts {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.perf-group-title {
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text2);
-  margin-bottom: 4px;
-}
-
-.perf-bar-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 3px;
-}
-
-.perf-bar-label {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--text);
-  min-width: 65px;
-  text-align: right;
-}
-
-.perf-bar-track {
-  flex: 1;
-  height: 6px;
-  border-radius: 6px;
-  background: var(--surface2);
-  overflow: hidden;
-}
-
-.perf-bar-fill {
-  height: 100%;
-  border-radius: 6px;
-  background: linear-gradient(90deg, var(--accent), var(--accent2));
-  animation: barFill 0.8s ease both;
-}
-
-.perf-bar-value {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--text2);
-  min-width: 35px;
-}
-
-.upvote-input {
-  width: 55px;
-  padding: 3px 6px;
-  font-size: 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--text);
-  text-align: center;
-}
-
-.upvote-input:focus {
-  border-color: var(--accent);
-  outline: none;
-}
 
 /* ===== Card List ===== */
 .card-list {
@@ -1475,61 +1110,6 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   overflow-y: auto;
 }
 
-/* History / Template cards */
-.card-list .card {
-  padding: 12px 14px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r);
-  cursor: pointer;
-  transition: all 0.2s;
-  box-shadow: var(--shadow-sm);
-}
-
-.card-list .card:hover {
-  border-color: var(--accent);
-  transform: translateX(2px);
-  box-shadow: var(--shadow-md);
-}
-
-.card-meta {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 5px;
-}
-
-.card-badge {
-  font-size: 9px;
-  font-weight: 700;
-  text-transform: uppercase;
-  padding: 2px 8px;
-  border-radius: var(--r-pill);
-  background: var(--accent-bg);
-  color: var(--accent);
-}
-
-.card-date {
-  font-size: 9px;
-  color: var(--text2);
-}
-
-.card-text {
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.card-actions {
-  display: flex;
-  gap: 4px;
-  justify-content: flex-end;
-  margin-top: 6px;
-}
 
 /* ===== Persona Form ===== */
 .persona-form {
@@ -1570,17 +1150,6 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 .persona-card-name { font-size: 13px; font-weight: 700; }
 .persona-card-detail { font-size: 10px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* ===== Bulk Results ===== */
-.bulk-subreddit-group { margin-bottom: 14px; }
-.bulk-subreddit-header {
-  font-size: 12px;
-  font-weight: 700;
-  color: #fff;
-  padding: 7px 12px;
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  border-radius: var(--r-sm);
-  margin-bottom: 6px;
-}
 
 /* ===== Empty State ===== */
 .empty-state {
@@ -1741,33 +1310,532 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   animation: pulseGlow 3s infinite;
 }
 
-/* ===== PRO Lock Badge (inline) ===== */
-.pro-feature-wrap {
+/* ===== History tab accordions ===== */
+.hist-accordion {
+  margin: 8px 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  overflow: hidden;
+}
+.hist-accordion summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.hist-accordion summary::-webkit-details-marker { display: none; }
+.hist-accordion summary::before {
+  content: "▸";
+  font-size: 10px;
+  color: var(--text2);
+  transition: transform 0.15s;
+}
+.hist-accordion[open] summary::before { transform: rotate(90deg); }
+.hist-accordion summary:hover { background: var(--accent-bg); }
+.hist-summary-label { flex-shrink: 0; }
+.hist-summary-detail {
+  flex: 1;
+  min-width: 0;
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--text2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hist-summary-action {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 0 4px;
+}
+.hist-body {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--border);
+}
+
+/* ===== Settings tab ===== */
+.settings-section {
+  margin: 10px 0 18px;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+}
+.settings-section .section-bar {
+  margin: 0 0 10px;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+.settings-field {
+  margin: 8px 0;
+}
+.settings-field label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text2);
+  margin-bottom: 4px;
+}
+.settings-field input[type="text"],
+.settings-field input[type="password"],
+.settings-field textarea,
+.settings-field select {
+  width: 100%;
+  font-size: 12px;
+  padding: 6px 8px;
+}
+.settings-hint {
+  font-size: 11px;
+  color: var(--text2);
+  margin: 0 0 8px;
+  line-height: 1.4;
+}
+.settings-status {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text2);
+  min-height: 14px;
+}
+.settings-status.success { color: var(--green, #10b981); }
+.settings-status.error   { color: var(--red); }
+
+/* Active AI card */
+
+/* Saved providers list */
+.ai-saved-list { display: flex; flex-direction: column; gap: 6px; }
+.ai-saved-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  font-size: 12px;
+}
+.ai-saved-row.active {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.ai-saved-row .row-name { font-weight: 600; flex-shrink: 0; }
+.ai-saved-row .row-model {
+  flex: 1;
+  min-width: 0;
+  color: var(--text2);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-saved-row .row-actions {
+  display: flex;
+  gap: 4px;
+}
+.ai-saved-row .row-btn {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text2);
+  cursor: pointer;
+}
+.ai-saved-row .row-btn:hover { color: var(--accent); border-color: var(--accent); }
+.ai-saved-row .row-btn.activate { color: var(--accent); border-color: var(--accent); }
+.ai-saved-row .row-btn.remove:hover { color: var(--red); border-color: var(--red); }
+
+/* Add-provider form */
+.ai-add-form {
+  margin-top: 10px;
+  padding: 10px;
+  background: var(--bg);
+  border: 1px dashed var(--accent);
+  border-radius: var(--r-sm);
+}
+.ai-add-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ai-add-actions .pill-btn { flex: 1; }
+
+/* ===== Custom dropdown (reusable) ===== */
+/* Wraps a hidden <select> so form-style value reads keep working while
+   a UI-matching button + menu replaces the OS-native dropdown. */
+.kf-select-wrap {
   position: relative;
+  display: block;
+  width: 100%;
 }
-
-.pro-lock-badge {
-  font-size: 8px;
-  font-weight: 800;
-  letter-spacing: 0.3px;
-  padding: 2px 6px;
-  border-radius: var(--r-pill);
-  background: linear-gradient(135deg, #f59e0b, #d97706);
-  color: #fff;
-  margin-left: 4px;
-  vertical-align: middle;
-}
-
-/* Corner-pin variant — sits on top of its container, doesn't reserve layout space */
-.pro-lock-badge.pro-corner {
+.kf-select-wrap > select.kf-select-native {
   position: absolute;
-  top: -6px;
-  right: -4px;
-  margin-left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
   pointer-events: none;
-  z-index: 1;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.15);
+  clip: rect(0 0 0 0);
 }
+.kf-select-trigger {
+  display: block;
+  width: 100%;
+  padding: 8px 30px 8px 12px;
+  background: var(--surface);
+  border: 1.5px solid var(--accent);
+  color: var(--text);
+  border-radius: var(--r);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  outline: none;
+  box-sizing: border-box;
+  transition: background 0.15s, filter 0.15s;
+}
+.kf-select-trigger::placeholder { color: var(--text2); opacity: 0.6; }
+.kf-select-trigger[readonly] {
+  cursor: pointer;
+  user-select: none;          /* feels like a button, not an input */
+  caret-color: transparent;   /* no caret blink while in display mode */
+}
+.kf-select-trigger:hover { background: var(--accent-bg); }
+.kf-select-wrap.open .kf-select-trigger {
+  cursor: text;
+  caret-color: auto;
+  user-select: auto;
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+.kf-select-chevron {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 10px;
+  color: var(--accent);
+  transition: transform 0.15s;
+  pointer-events: none;
+}
+.kf-select-wrap.open .kf-select-chevron { transform: translateY(-50%) rotate(180deg); }
+.kf-select-menu {
+  position: absolute;
+  bottom: calc(100% + 4px);   /* open upward instead of downward */
+  left: 0;
+  right: 0;
+  background: var(--surface);
+  border: 1.5px solid var(--accent);
+  border-radius: var(--r);
+  box-shadow: 0 -4px 16px rgba(0,0,0,0.18);   /* shadow above to match opening direction */
+  padding: 4px;
+  z-index: 50;
+  list-style: none;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+/* Author `display: flex` above outranks the user-agent `[hidden]` rule,
+   so the menu was sticking open. Explicit override restores hide. */
+.kf-select-menu[hidden] { display: none; }
+/* Options container caps at ~3 rows worth and scrolls.
+   Row height: 7+12+7 ≈ ~32px line-height + padding. 3 × ~32 = ~96px. */
+.kf-select-options {
+  max-height: 108px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.kf-select-options::-webkit-scrollbar { width: 6px; }
+.kf-select-options::-webkit-scrollbar-thumb {
+  background: var(--accent);
+  border-radius: 6px;
+  opacity: 0.5;
+}
+.kf-select-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--text);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kf-select-option-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kf-select-option-badge {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  line-height: 1.5;
+}
+.kf-select-option-badge.kf-kind-promote {
+  background: var(--accent);
+  color: #fff;
+}
+.kf-select-option-badge.kf-kind-default {
+  background: transparent;
+  color: var(--text2);
+  border: 1px solid var(--border);
+}
+/* Filter hides options via the hidden attribute — author `display: flex`
+   above outranks the user-agent `[hidden] { display: none }` rule. */
+.kf-select-option[hidden] { display: none; }
+.kf-select-option:hover { background: var(--accent-bg); color: var(--accent); }
+.kf-select-option[aria-selected="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.kf-select-option[aria-selected="true"]::before {
+  content: "✓";
+  font-size: 11px;
+}
+.kf-select-option:not([aria-selected="true"])::before {
+  content: "";
+  width: 11px;
+  display: inline-block;
+}
+
+/* Promote-block: new-from-URL row */
+/* Project picker row */
+.project-picker-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+  margin: 4px 0 8px;
+}
+.project-picker-row select { flex: 1; }
+.project-picker-row .pill-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Persona suggestions */
+.persona-suggest-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+.persona-suggest-card {
+  padding: 8px 10px;
+  background: var(--accent-bg);
+  border: 1px dashed var(--accent);
+  border-radius: var(--r-sm);
+  font-size: 11.5px;
+}
+.persona-suggest-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.persona-suggest-name { font-weight: 700; color: var(--text); }
+.persona-suggest-kind {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  flex-shrink: 0;
+}
+.persona-suggest-kind.promote {
+  background: var(--accent);
+  color: #fff;
+}
+.persona-suggest-kind.general {
+  background: var(--surface);
+  color: var(--text2);
+  border: 1px solid var(--border);
+}
+.persona-suggest-fit {
+  font-size: 10px;
+  color: var(--text2);
+  flex: 1;
+}
+.persona-suggest-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.persona-suggest-actions button {
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+.persona-suggest-actions button.save {
+  background: var(--accent);
+  color: white;
+}
+.persona-suggest-actions button.save:hover { filter: brightness(1.08); }
+.persona-suggest-desc { color: var(--text2); line-height: 1.4; }
+.persona-suggest-meta {
+  margin-top: 3px;
+  color: var(--text2);
+  font-size: 10.5px;
+}
+.persona-suggest-meta b { color: var(--text); font-weight: 600; }
+
+/* Project import row */
+.project-url-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+.project-url-row input { flex: 1; }
+.project-url-row .pill-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Plan badge */
+.premium-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.plan-badge {
+  display: inline-block;
+  padding: 3px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 4px;
+  background: var(--text2);
+  color: white;
+}
+.plan-badge.pro { background: var(--accent); }
+.plan-detail { font-size: 11px; color: var(--text2); }
+
+/* ===== Sub Memory Cards (History tab) ===== */
+.sub-memory-card {
+  margin: 8px 0;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.sub-memory-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.sub-memory-head .meta {
+  flex: 1;
+  font-weight: 400;
+  font-size: 10.5px;
+  color: var(--text2);
+}
+.sub-memory-head .sm-btn {
+  font-size: 10.5px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.sub-memory-head .sm-btn:hover { background: var(--accent-bg); color: var(--accent); }
+.sub-memory-head .sm-toggle {
+  background: transparent;
+  border: none;
+  font-size: 14px;
+  cursor: pointer;
+  color: var(--text2);
+  padding: 0 4px;
+}
+.sub-memory-body { margin-top: 8px; }
+.sub-memory-cat {
+  margin-top: 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text2);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.sub-memory-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.sub-memory-item .dot { color: var(--text2); }
+.sub-memory-item .txt { flex: 1; min-width: 0; }
+.sub-memory-item.pinned .txt::before {
+  content: "📌 ";
+  font-size: 10px;
+}
+.sub-memory-item .conf {
+  font-size: 9.5px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+.sub-memory-item .sm-btn-mini {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text2);
+  cursor: pointer;
+}
+.sub-memory-item .sm-btn-mini:hover { color: var(--accent); border-color: var(--accent); }
+.sub-memory-item input.sm-edit {
+  flex: 1;
+  font-size: 11.5px;
+  padding: 2px 5px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--text);
+}
+.sub-memory-empty {
+  padding: 14px;
+  text-align: center;
+  color: var(--text2);
+  font-size: 11.5px;
+}
+.sub-memory-card .clear-row {
+  margin-top: 10px;
+  text-align: right;
+}
+.sub-memory-card .clear-btn {
+  font-size: 10px;
+  padding: 3px 8px;
+  border: 1px solid var(--red);
+  color: var(--red);
+  background: transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.sub-memory-card .clear-btn:hover { background: var(--red); color: white; }
+.sub-memory-card .style-line {
+  font-size: 11px;
+  color: var(--text2);
+  padding: 2px 0;
+}
+.sub-memory-card .style-line b { color: var(--text); font-weight: 600; }
 
 /* ===== Generation Counter ===== */
 .gen-counter {

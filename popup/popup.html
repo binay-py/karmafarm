@@ -14,10 +14,30 @@
       <span id="pro-badge" class="pro-badge" style="display:none;">PRO</span>
     </div>
     <div class="header-actions">
-      <button id="settings-btn" class="header-btn" title="Open Settings">&#9881;</button>
+      <button id="read-page-btn" class="header-btn header-btn--read" title="Read Reddit page" aria-label="Read Reddit page">
+        <!-- Lucide: refresh-ccw -->
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+          <path d="M3 3v5h5"/>
+          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+          <path d="M16 16h5v5"/>
+        </svg>
+        <span id="read-page-text" class="visually-hidden">Read Reddit Page</span>
+        <span id="read-page-status" class="read-status-dot" hidden></span>
+      </button>
       <button id="dark-mode-toggle" class="header-btn" title="Toggle dark mode">
-        <span class="icon-sun">&#9728;</span>
-        <span class="icon-moon" style="display:none;">&#9790;</span>
+        <!-- Lucide: sun -->
+        <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2"/><path d="M12 20v2"/>
+          <path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/>
+          <path d="M2 12h2"/><path d="M20 12h2"/>
+          <path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+        </svg>
+        <!-- Lucide: moon -->
+        <svg class="icon-moon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+        </svg>
       </button>
     </div>
   </header>
@@ -25,43 +45,47 @@
   <!-- Tab Bar -->
   <nav class="tab-bar">
     <button class="tab-btn active" data-tab="generate">Generate</button>
-    <button class="tab-btn" data-tab="trending">Plan</button>
-    <button class="tab-btn" data-tab="history">History</button>
-    <button class="tab-btn" data-tab="more">More</button>
+    <button class="tab-btn" data-tab="history">Memory</button>
+    <button class="tab-btn" data-tab="settings">Settings</button>
   </nav>
 
   <!-- ============ Generate Tab ============ -->
   <section id="tab-generate" class="tab-content active">
 
-    <!-- Read Page Button — big and obvious -->
-    <button id="read-page-btn" class="read-page-btn">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-      <span id="read-page-text">Read Reddit Page</span>
-      <span id="read-page-status" class="read-status-badge"></span>
-    </button>
+    <!-- Mode is auto-detected from the current Reddit page (submit / comments / listing).
+         The native <select> hidden mode source still exists so JS reads it consistently. -->
+    <select id="mode-state" hidden>
+      <option value="titles">titles</option>
+      <option value="post">post</option>
+      <option value="comment">comment</option>
+      <option value="fullpost">fullpost</option>
+    </select>
 
-    <!-- Mode Selector -->
-    <div class="mode-bar">
-      <button class="mode-btn active" data-mode="titles">Titles</button>
-      <button class="mode-btn" data-mode="post">Post</button>
-      <button class="mode-btn" data-mode="comment">Comment</button>
-    </div>
-
-    <!-- Subreddit -->
-    <div class="input-row">
-      <div class="input-with-icon">
+    <!-- Context card — shows what we're targeting (sub + optional post title).
+         When the user is on a Reddit page, this is read-only.
+         When they're not, it expands into a subreddit input. -->
+    <div id="context-card" class="context-card">
+      <div id="context-display" class="context-display" style="display:none;">
+        <span id="context-sub" class="context-sub"></span>
+        <span id="context-title" class="context-title"></span>
+      </div>
+      <div id="context-input" class="context-input">
         <input type="text" id="subreddit" placeholder="Subreddit" class="input-main">
-        <button id="fav-sub-btn" class="input-icon-btn" title="Save to favorites">&#9734;</button>
       </div>
     </div>
-    <div id="fav-subs" class="fav-subs" style="display:none;"></div>
 
-    <!-- Topic -->
-    <div id="topic-peek" class="topic-peek" style="display:none;">
-      <div class="topic-peek-text"></div>
-      <button id="topic-edit-btn" type="button" class="topic-peek-edit">Edit</button>
-    </div>
-    <textarea id="topic" rows="4" placeholder="Topic or context (auto-filled from Reddit page)"></textarea>
+    <!-- The user-intent textarea lives lower now, merged with the
+         Generate button into one composer card. Search for #composer. -->
+
+    <!-- Thread-continuity badge merged into the single Memory indicator;
+         the expansion list lives next to that indicator (below). -->
+
+
+    <!-- Page context is captured silently by readPage and sent to the LLM
+         as the `topic` field. No user-visible input — the AI sees the live
+         post/comments via this hidden buffer; you only see your own intent
+         input and the thread/memory indicators above. -->
+    <textarea id="topic" hidden></textarea>
 
     <!-- Comment Picker -->
     <div id="comment-picker" class="comment-picker" style="display:none;">
@@ -74,67 +98,25 @@
     </div>
 
 
-    <!-- Advanced Options (collapsed) -->
-    <button id="advanced-toggle" class="link-btn advanced-toggle">Options</button>
-    <div id="advanced-options" class="advanced-options" style="display:none;">
-      <div class="options-grid">
-        <select id="tone-select" title="Tone">
-          <option value="default">Default tone</option>
-          <option value="funny">Funny</option>
-          <option value="wholesome">Wholesome</option>
-          <option value="controversial">Controversial</option>
-          <option value="informative">Informative</option>
-          <option value="sarcastic">Sarcastic</option>
-        </select>
-        <div class="pro-feature-wrap">
-          <select id="persona-select" title="Persona">
-            <option value="">No persona</option>
-          </select>
-          <span class="pro-lock-badge pro-corner" id="persona-lock" style="display:none;">PRO</span>
-        </div>
-      </div>
-      <label class="toggle-row">
-        <input type="checkbox" id="bulk-toggle">
-        <span>Bulk mode</span>
-        <span class="pro-lock-badge" id="bulk-lock" style="display:none;">PRO</span>
-        <span class="hint" id="bulk-hint" style="display:none;">comma-separated</span>
-      </label>
-
-      <!-- Flavor toggle (Phase 4) -->
-      <div class="flavor-row">
-        <span class="flavor-label">Style:</span>
-        <label class="flavor-opt">
-          <input type="radio" name="flavor" value="context" checked>
-          <span>With context</span>
-        </label>
-        <label class="flavor-opt">
-          <input type="radio" name="flavor" value="promote">
-          <span>Promote my thing</span>
-          <span class="pro-lock-badge" id="flavor-promote-lock" style="display:none;">PRO</span>
-        </label>
-      </div>
-
-      <!-- Promote-mode block (Phase 4) — shown only when flavor=promote -->
-      <div id="promote-block" class="promote-block" style="display:none;">
-        <div id="promote-project-preview" class="promote-project-preview"></div>
-        <div class="promote-style-picker">
-          <button type="button" class="promo-style-btn active" data-style="subtle">Subtle</button>
-          <button type="button" class="promo-style-btn" data-style="story">Story</button>
-          <button type="button" class="promo-style-btn" data-style="direct">Direct</button>
-          <button type="button" class="promo-style-btn" data-style="question">Question</button>
-        </div>
-        <div id="promote-rules" class="promote-rules"></div>
-      </div>
-    </div>
-
-    <!-- Quick Reactions (comment mode only) -->
+    <!-- Persona + per-persona styles (comment mode only).
+         Row 1: persona dropdown (kf-select enhanced). 🎯 prefix marks promote-kind.
+         Row 2: short description of the selected persona.
+         Row 3: project picker — only visible when a 🎯 persona is picked.
+         Row 4: that persona's 4 themed stance chips. Click = generate. Hover = directive tooltip.
+         Row 5: short description of the most-recently-hovered stance. -->
     <div id="quick-reactions" class="quick-reactions" style="display:none;">
-      <div class="reaction-btns">
-        <button class="reaction-btn" data-reaction="Agree and share a personal experience that supports the point">Agree</button>
-        <button class="reaction-btn" data-reaction="Write a funny one-liner response, witty and short">Funny</button>
-        <button class="reaction-btn" data-reaction="Ask a genuine follow-up question showing curiosity">Question</button>
-        <button class="reaction-btn" data-reaction="Respectfully disagree with reasoning, dont be rude but stand your ground">Disagree</button>
+      <div class="field-label">
+        <span class="field-label-text">Personas</span>
+        <span id="persona-count-badge" class="field-label-count">0</span>
       </div>
+      <select id="persona-select" title="Voice / persona"></select>
+      <div id="persona-desc" class="persona-desc"></div>
+      <div id="persona-project-row" class="persona-project-row" style="display:none;">
+        <select id="persona-project-picker" title="Project to promote"></select>
+      </div>
+      <div id="persona-mood-label" class="persona-mood-label" style="display:none;">Mood</div>
+      <select id="persona-style-select" title="Mood / stance" data-placeholder="Pick a mood…"></select>
+      <div id="persona-style-desc" class="persona-style-desc"></div>
     </div>
 
     <!-- Subreddit Rules Warning -->
@@ -142,8 +124,14 @@
       <div id="subreddit-rules-text" class="rules-text"></div>
     </div>
 
-    <!-- Generate Button -->
-    <button id="generate-btn" class="primary-btn">Generate</button>
+    <!-- Composer — user-intent textarea + Generate button in one bordered
+         card. Button label flips to "Regenerate" once a first gen has
+         landed. The textarea doubles as the refinement steer for
+         iterations (no separate refine input). -->
+    <div id="composer" class="composer">
+      <textarea id="user-intent" rows="2" placeholder="Your idea / angle / hot take (optional — leave empty to let the AI infer)"></textarea>
+      <button id="generate-btn" class="composer-btn">Generate</button>
+    </div>
     <div id="gen-counter" class="gen-counter" style="display:none;">
       <span id="gen-counter-text"></span>
     </div>
@@ -152,13 +140,6 @@
     <div id="loading" class="loading" style="display:none;">
       <div class="spinner"></div>
       <span>Cooking up something good...</span>
-    </div>
-
-    <!-- Regen + Refine -->
-    <div id="regen-row" class="regen-row" style="display:none;">
-      <button id="regen-btn" class="pill-btn">Regenerate</button>
-      <input type="text" id="refine-input" placeholder="Refine: make it funnier..." class="refine-input">
-      <button id="refine-btn" class="pill-btn">Refine</button>
     </div>
 
     <!-- Results -->
@@ -172,89 +153,206 @@
     <div id="error" class="error-msg" style="display:none;"></div>
   </section>
 
-  <!-- ============ Plan Tab (pre-posting research: trending + best time) ============ -->
-  <section id="tab-trending" class="tab-content">
-    <p class="tab-intro">Plan a post — see what's trending in a subreddit and when's the best time to drop yours.</p>
-    <div class="input-row">
-      <input type="text" id="trending-subreddit" placeholder="Subreddit" class="input-main">
-    </div>
-    <div class="btn-row">
-      <button id="trending-btn" class="pill-btn accent">Trending topics</button>
-      <button id="besttime-btn" class="pill-btn">Best time to post</button>
-    </div>
-    <div id="trending-loading" class="loading" style="display:none;">
-      <div class="spinner"></div>
-      <span>Fetching...</span>
-    </div>
-    <div id="trending-results" class="trending-results" style="display:none;"></div>
-    <div id="trending-error" class="error-msg" style="display:none;"></div>
-    <div id="besttime-results" class="besttime-results" style="display:none;"></div>
-    <div id="besttime-unknown" class="empty-state" style="display:none;">
-      <p>No data for this subreddit. Try: askreddit, programming, webdev, memes, wallstreetbets, india, etc.</p>
-    </div>
-  </section>
-
   <!-- ============ History Tab (History + Templates) ============ -->
   <section id="tab-history" class="tab-content">
-    <div class="stats-row">
-      <div class="stat"><span class="stat-num" id="stat-total">0</span><span class="stat-lbl">Total</span></div>
-      <div class="stat"><span class="stat-num" id="stat-titles">0</span><span class="stat-lbl">Titles</span></div>
-      <div class="stat"><span class="stat-num" id="stat-posts">0</span><span class="stat-lbl">Posts</span></div>
-      <div class="stat"><span class="stat-num" id="stat-comments">0</span><span class="stat-lbl">Comments</span></div>
-    </div>
-    <div id="stats-subreddits" class="stats-subreddits"></div>
 
-    <div class="section-bar">
-      <span class="section-label">Saved Templates</span>
-      <div class="section-actions">
-        <button id="export-templates-btn" class="link-btn">Export</button>
-        <button id="import-templates-btn" class="link-btn">Import</button>
-        <input type="file" id="import-file-input" accept=".json" style="display:none;">
+    <!-- Sub Memory — distilled per-subreddit profiles (collapsed by default,
+         inspection is opt-in; the actual memory still applies invisibly during
+         generation regardless of whether this is open) -->
+    <details class="hist-accordion" id="hist-memory">
+      <summary>
+        <span class="hist-summary-label">Sub Memory</span>
+        <span class="hist-summary-detail" id="hist-memory-detail">0 profiles</span>
+        <button id="sub-memory-refresh-btn" class="link-btn hist-summary-action" title="Re-read profiles" aria-label="Refresh">
+          <!-- Lucide: rotate-cw -->
+          <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+          </svg>
+        </button>
+      </summary>
+      <div class="hist-body">
+        <div id="sub-memory-list"></div>
+        <div id="sub-memory-empty" class="sub-memory-empty" style="display:none;">
+          No sub profiles yet. Generate on a subreddit ~10 times for memory to kick in.
+        </div>
       </div>
-    </div>
-    <div id="templates-empty" class="empty-state small"><p>No templates saved yet.</p></div>
-    <div id="templates-list" class="card-list"></div>
+    </details>
 
-    <!-- Improvement #8: Better History -->
-    <div class="section-bar" style="margin-top:14px;">
-      <span class="section-label">Recent</span>
-      <button id="history-clear-btn" class="link-btn" style="color:var(--red);">Clear All</button>
-    </div>
-    <input type="text" id="history-search" placeholder="Search history..." style="margin-bottom:8px;">
-    <div class="history-filters">
-      <button class="filter-pill active" data-filter="all">All</button>
-      <button class="filter-pill" data-filter="titles">Titles</button>
-      <button class="filter-pill" data-filter="post">Posts</button>
-      <button class="filter-pill" data-filter="comment">Comments</button>
-    </div>
-    <div id="history-list" class="card-list"></div>
-    <div id="history-empty" class="empty-state small"><p>No history yet.</p></div>
-
-    <!-- Improvement #10: Performance Tracking -->
-    <div id="performance-section" class="performance-section" style="display:none;">
-      <div class="section-bar" style="margin-top:14px;">
-        <span class="section-label">Performance</span>
-      </div>
-      <div id="performance-charts" class="performance-charts"></div>
-    </div>
   </section>
 
   <!-- ============ More Tab (Personas) ============ -->
-  <section id="tab-more" class="tab-content">
-    <div class="section-bar"><span class="section-label">Create Persona</span></div>
-    <div class="persona-form">
-      <input type="text" id="persona-name" placeholder="Name (e.g. TechBro Mike)">
-      <input type="text" id="persona-desc" placeholder="Description">
-      <div class="row-2">
-        <input type="text" id="persona-age" placeholder="Age">
-        <input type="text" id="persona-interests" placeholder="Interests">
+  <!-- ============ Settings Tab ============ -->
+  <section id="tab-settings" class="tab-content">
+
+    <!-- AI Providers — single list, active row marked inline -->
+    <div class="settings-section">
+      <div class="section-bar"><span class="section-label">AI</span></div>
+
+      <div id="ai-saved-list" class="ai-saved-list"></div>
+      <div id="ai-saved-empty" class="ai-active-empty" style="display:none;">
+        No AI configured. Add one below to start generating.
       </div>
-      <input type="text" id="persona-quirks" placeholder="Quirks / Writing style">
-      <button id="persona-save-btn" class="pill-btn accent" style="margin-top:8px;">Save Persona</button>
+
+      <button id="ai-add-btn" class="pill-btn accent" style="width:100%; margin-top:8px;">+ Add provider</button>
+
+      <div id="ai-add-form" class="ai-add-form" style="display:none;">
+        <div class="settings-field">
+          <label for="ai-add-provider">Provider</label>
+          <select id="ai-add-provider"></select>
+        </div>
+        <div class="settings-field" id="ai-add-url-field" style="display:none;">
+          <label for="ai-add-url">API URL</label>
+          <input type="text" id="ai-add-url" placeholder="https://your-api.com/v1/chat/completions">
+        </div>
+        <div class="settings-field">
+          <label for="ai-add-key">API key <a id="ai-add-key-link" href="#" target="_blank" rel="noopener" class="link-btn" style="float:right; font-size:10.5px;">Get one ↗</a></label>
+          <input type="password" id="ai-add-key" placeholder="">
+        </div>
+        <div class="settings-field">
+          <label for="ai-add-model">Model</label>
+          <input type="text" id="ai-add-model" list="ai-add-model-options" placeholder="">
+          <datalist id="ai-add-model-options"></datalist>
+        </div>
+        <div class="ai-add-actions">
+          <button id="ai-add-cancel" class="pill-btn">Cancel</button>
+          <button id="ai-add-save" class="pill-btn accent">Save</button>
+        </div>
+      </div>
     </div>
-    <div class="section-bar" style="margin-top:14px;"><span class="section-label">Saved Personas</span></div>
-    <div id="persona-list" class="card-list"></div>
-    <div id="persona-empty" class="empty-state small"><p>No personas yet.</p></div>
+
+    <!-- Memory prefs (moved from options.html) -->
+    <div class="settings-section">
+      <div class="section-bar"><span class="section-label">Memory</span></div>
+      <label class="toggle-row">
+        <input type="checkbox" id="memory-auto-distill">
+        <span>Auto-update memory</span>
+      </label>
+      <div class="settings-field">
+        <label for="memory-model">Distillation model</label>
+        <!-- Options populated at runtime from saved providers -->
+        <select id="memory-model"></select>
+      </div>
+      <div class="settings-field">
+        <label for="memory-retain">Forget after</label>
+        <select id="memory-retain">
+          <option value="30">30 days</option>
+          <option value="90">90 days</option>
+          <option value="180">180 days</option>
+          <option value="0">Never</option>
+        </select>
+      </div>
+      <label class="toggle-row">
+        <input type="checkbox" id="memory-show-indicator">
+        <span>Show memory indicator above Generate</span>
+      </label>
+      <div class="ai-add-actions" style="margin-top:8px;">
+        <button id="memory-reset-btn" class="pill-btn" style="border-color:var(--red); color:var(--red);">Reset memory</button>
+      </div>
+      <div id="memory-status" class="settings-status"></div>
+    </div>
+
+    <!-- Project (Promote-my-thing) -->
+    <div class="settings-section">
+      <div class="section-bar">
+        <span class="section-label">Your Projects</span>
+        <button id="project-new-btn" class="link-btn">+ New</button>
+      </div>
+      <p class="settings-hint">Saved projects for Promote-my-thing. Pick one as active to use it during generation.</p>
+
+      <div class="project-picker-row">
+        <select id="project-picker"></select>
+        <button id="project-delete-btn" class="pill-btn" title="Delete this project" style="border-color:var(--red); color:var(--red);">Delete</button>
+      </div>
+      <div class="settings-field">
+        <label for="project-url">URL</label>
+        <div class="project-url-row">
+          <input type="text" id="project-url" placeholder="https://brainerr.com">
+          <button id="project-import-btn" class="pill-btn accent">Import from URL</button>
+        </div>
+        <div id="project-import-status" class="settings-status"></div>
+      </div>
+      <div class="settings-field">
+        <label for="project-name">Name</label>
+        <input type="text" id="project-name" placeholder="e.g. Brainerr">
+      </div>
+      <div class="settings-field">
+        <label for="project-pitch">One-line pitch <span style="color:var(--red);">*</span></label>
+        <textarea id="project-pitch" rows="2" placeholder="The biggest weekly indie launches"></textarea>
+      </div>
+      <div class="settings-field">
+        <label for="project-audience">Target audience</label>
+        <input type="text" id="project-audience" placeholder="indie hackers, solo founders">
+      </div>
+      <div class="settings-field">
+        <label for="project-do">Always do (one per line)</label>
+        <textarea id="project-do" rows="2" placeholder="mention the free tier"></textarea>
+      </div>
+      <div class="settings-field">
+        <label for="project-dont">Never do (one per line)</label>
+        <textarea id="project-dont" rows="2" placeholder="don't compare to competitors by name"></textarea>
+      </div>
+      <button id="save-project-btn" class="pill-btn accent" style="width:100%;">Save Project</button>
+      <div id="project-status" class="settings-status"></div>
+    </div>
+
+    <!-- Personas (folded in from old More tab) -->
+    <div class="settings-section">
+      <div class="section-bar">
+        <span class="section-label">Personas</span>
+        <div style="display:flex; gap:6px;">
+          <button id="persona-suggest-btn" class="link-btn" title="Suggest personas based on the subs you generate for">
+            <!-- Lucide: sparkles -->
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;">
+              <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>
+              <path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>
+            </svg>
+            Suggest
+          </button>
+          <button id="persona-toggle-form" class="link-btn">+ New</button>
+        </div>
+      </div>
+      <p class="settings-hint">Saved voices to apply during generation. Suggest pulls archetypes from your sub memory.</p>
+
+      <div id="persona-suggest-status" class="settings-status"></div>
+      <div id="persona-suggest-list" class="persona-suggest-list"></div>
+
+      <div id="persona-form" class="persona-form" style="display:none;">
+        <input type="text" id="persona-name" placeholder="Name (e.g. TechBro Mike)">
+        <select id="persona-kind" title="Kind">
+          <option value="general">General — for replying</option>
+          <option value="promote">Promote — for pitching a project</option>
+        </select>
+        <input type="text" id="persona-desc" placeholder="Description">
+        <div class="row-2">
+          <input type="text" id="persona-age" placeholder="Age">
+          <input type="text" id="persona-interests" placeholder="Interests">
+        </div>
+        <input type="text" id="persona-quirks" placeholder="Quirks / Writing style">
+        <div class="ai-add-actions" style="margin-top:8px;">
+          <button id="persona-cancel-btn" class="pill-btn">Cancel</button>
+          <button id="persona-save-btn" class="pill-btn accent">Save Persona</button>
+        </div>
+      </div>
+      <div id="persona-list" class="card-list"></div>
+      <div id="persona-empty" class="empty-state small"><p>No personas yet.</p></div>
+    </div>
+
+    <!-- Premium -->
+    <div class="settings-section">
+      <div class="section-bar"><span class="section-label">Plan</span></div>
+      <div class="premium-status">
+        <span class="plan-badge free" id="plan-badge">FREE PLAN</span>
+        <span class="plan-detail" id="plan-detail">15 generations/day</span>
+      </div>
+      <div class="settings-field" style="margin-top:8px;">
+        <label for="license-key">License key</label>
+        <input type="text" id="license-key" placeholder="KF-XXXXXXXXXXXXXXXXX">
+      </div>
+      <button id="activate-btn" class="pill-btn accent" style="width:100%;">Activate License</button>
+      <div id="license-status" class="settings-status"></div>
+    </div>
+
   </section>
 
   <!-- Upgrade Modal -->
@@ -288,7 +386,13 @@
         </div>
         <div class="onboarding-key-row">
           <input type="password" id="onboarding-key" class="onboarding-input" placeholder="gsk_...">
-          <button type="button" id="onboarding-key-toggle" class="key-toggle-btn" title="Show/hide key">&#128065;</button>
+          <button type="button" id="onboarding-key-toggle" class="key-toggle-btn" title="Show/hide key" aria-label="Show/hide key">
+            <!-- Lucide: eye -->
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
         </div>
         <div class="onboarding-step">
           <span class="onboarding-num">3</span>

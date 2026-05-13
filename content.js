@@ -3,6 +3,223 @@
   const url = window.location.href;
   const pathParts = window.location.pathname.split("/").filter(Boolean);
 
+  // ===== Submit-button watcher (Track B detection hook) =====
+  //
+  // Goal: detect when the user clicks Reddit's OWN reply/submit button
+  // AFTER our extension filled the compose box. The popup currently
+  // fires `memoryMarkFilled` on inject success (FILL); we need a second
+  // signal — `redditSubmitClicked` — when the user actually presses
+  // Reply/Post (SUBMIT). The background handler stamps `submittedAt`.
+  //
+  // Approach: a single persistent page-level watcher (idempotent via a
+  // window sentinel). It tracks the most-recent value-change in any
+  // compose textarea / contenteditable; when a click on a submit button
+  // happens within 30s of a fill, it dispatches the message. This avoids
+  // any need to signal from popup.js — works purely from page state.
+  //
+  // Why a delegated capture-phase click listener vs per-button bind:
+  // Reddit's compose UI mounts/unmounts buttons constantly (shreddit
+  // composer, faceplate-form). A single document-level listener catches
+  // every variant without us re-attaching on every DOM mutation. We
+  // also expose attachSubmitDetector() for proactive use; it stamps
+  // `data-kf-submit-watch="1"` so future scans skip already-tagged buttons.
+  installKfSubmitWatcher();
+
+  function installKfSubmitWatcher() {
+    if (typeof window === "undefined") return;
+    if (window.__kfSubmitWatcher && window.__kfSubmitWatcher.installed) {
+      // Already installed in this page lifetime — refresh the lastFillAt
+      // snapshot opportunistically by leaving the existing watcher alone.
+      return window.__kfSubmitWatcher;
+    }
+
+    const state = {
+      installed: true,
+      // Timestamp of the most recent text input into any composer-like
+      // field. Used to correlate a submit click with a "recent fill".
+      lastFillAt: 0,
+      // The textarea / contenteditable element we last saw input on,
+      // plus its enclosing form, so the MutationObserver fallback can
+      // tell whether the compose surface disappeared after a fill.
+      lastFilledEl: null,
+      lastFilledForm: null,
+      // Window during which a submit click counts as related to a fill.
+      // 30s covers "type-then-immediately-click" and "edit-pause-click".
+      FILL_WINDOW_MS: 30_000,
+      // Window for implicit-submit fallback: if the compose form
+      // disappears or empties within this window after a fill, count it.
+      IMPLICIT_WINDOW_MS: 5_000,
+      // Once we've fired for a given fill event, lock until a NEW fill
+      // happens, so a single fill can't produce multiple confirmations.
+      lastFiredAt: 0,
+    };
+
+    // Selectors used both by attachSubmitDetector and the click-delegator
+    // to recognize Reddit's reply/post button across UI variants.
+    const SUBMIT_SELECTORS = [
+      'button[slot="submit-button"]',
+      'shreddit-composer button[type="submit"]',
+      'faceplate-form button[type="submit"]',
+      'button.save', // old.reddit
+    ];
+
+    function isSubmitButton(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.tagName !== "BUTTON" && el.getAttribute("role") !== "button") return false;
+      for (const sel of SUBMIT_SELECTORS) {
+        try { if (el.matches(sel)) return true; } catch (_) {}
+      }
+      // Text-content fallback: a button whose visible label is one of
+      // Reddit's submit verbs. Cheap because we only run this when a
+      // click already fired and the selectors above missed.
+      const txt = (el.textContent || "").trim();
+      if (/^(reply|post|comment|save)$/i.test(txt)) return true;
+      return false;
+    }
+
+    function deriveThreadIdFromUrl() {
+      try {
+        const m = window.location.href.match(/\/r\/[^/]+\/comments\/([a-z0-9]+)/i);
+        if (m) return "t3_" + m[1];
+      } catch (_) {}
+      return null;
+    }
+
+    function fireSubmit(reason) {
+      const now = Date.now();
+      // Debounce: don't fire more than once per fill cycle.
+      if (state.lastFiredAt && now - state.lastFiredAt < 2_000) return;
+      // Correlation gate: must have a recent fill.
+      if (!state.lastFillAt || now - state.lastFillAt > state.FILL_WINDOW_MS) return;
+      state.lastFiredAt = now;
+      const threadId = deriveThreadIdFromUrl();
+      try {
+        chrome.runtime.sendMessage({
+          type: "redditSubmitClicked",
+          threadId,
+          url: window.location.href,
+          reason: reason || "click",
+        }).catch?.(() => {});
+      } catch (_) { /* extension context invalidated */ }
+    }
+
+    // ----- Input tracking -----
+    //
+    // We listen for ANY input/beforeinput on the page in capture phase.
+    // The composer is variously a <textarea>, an <input>, or a
+    // contenteditable <div data-lexical-editor>. We don't try to
+    // distinguish — any input on the page within a likely-compose context
+    // bumps lastFillAt. The 30s window is short enough that random
+    // typing far from a submit click won't trigger a false positive.
+    function isComposeLike(el) {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = el.tagName;
+      if (tag === "TEXTAREA") return true;
+      if (tag === "INPUT") {
+        const t = (el.getAttribute("type") || "text").toLowerCase();
+        if (t === "text" || t === "search" || t === "") return true;
+        return false;
+      }
+      if (el.getAttribute("contenteditable") === "true") return true;
+      if (el.getAttribute("role") === "textbox") return true;
+      return false;
+    }
+
+    function handleInput(ev) {
+      const t = ev.target;
+      if (!isComposeLike(t)) return;
+      state.lastFillAt = Date.now();
+      state.lastFilledEl = t;
+      state.lastFilledForm =
+        t.closest?.("form, shreddit-composer, faceplate-form") || null;
+      // Lazily arm the implicit-submit observer when we see a fill.
+      scheduleImplicitSubmitCheck();
+    }
+
+    // ----- Click delegation -----
+    function handleClick(ev) {
+      // Use composedPath so we catch clicks that originated inside open
+      // shadow DOM (shreddit composer). event.target alone may be a host.
+      const path = (ev.composedPath && ev.composedPath()) || [];
+      for (const node of path) {
+        if (isSubmitButton(node)) {
+          fireSubmit("click");
+          return;
+        }
+      }
+      // Fallback: walk DOM ancestors from event.target.
+      let cur = ev.target;
+      for (let i = 0; cur && i < 5; i++) {
+        if (isSubmitButton(cur)) { fireSubmit("click"); return; }
+        cur = cur.parentElement;
+      }
+    }
+
+    // ----- Implicit-submit fallback (MutationObserver) -----
+    //
+    // Some Reddit composers swallow the click handler or submit via a
+    // non-button path (Enter-to-send, hotkey, optimistic UI). If within
+    // 5s of a fill the compose surface vanishes OR the textarea empties
+    // AND its enclosing form unmounts, treat that as a submit.
+    let implicitTimer = 0;
+    function scheduleImplicitSubmitCheck() {
+      if (implicitTimer) clearTimeout(implicitTimer);
+      const filledEl = state.lastFilledEl;
+      const filledForm = state.lastFilledForm;
+      if (!filledEl) return;
+      implicitTimer = setTimeout(() => {
+        try {
+          const elGone = !filledEl.isConnected;
+          const formGone = filledForm ? !filledForm.isConnected : false;
+          let emptied = false;
+          if (!elGone) {
+            const v = ("value" in filledEl ? filledEl.value : filledEl.textContent || "");
+            emptied = !v || !String(v).trim();
+          }
+          if ((elGone && formGone) || (emptied && formGone)) {
+            fireSubmit("implicit");
+          }
+        } catch (_) { /* noop */ }
+      }, state.IMPLICIT_WINDOW_MS);
+    }
+
+    // Install listeners (capture phase so we see events before page
+    // handlers stopPropagation them — Reddit's composer does this).
+    document.addEventListener("input", handleInput, true);
+    document.addEventListener("beforeinput", handleInput, true);
+    document.addEventListener("click", handleClick, true);
+
+    // Expose a helper for callers that know the threadId up-front. Walks
+    // the DOM, finds the most likely submit button, tags it, and does
+    // nothing else (the click delegator above still does the real work).
+    // Kept on window so future tracks can call it via executeScript.
+    window.__kfAttachSubmitDetector = function attachSubmitDetector(_threadId) {
+      try {
+        let found = null;
+        for (const sel of SUBMIT_SELECTORS) {
+          const el = document.querySelector(sel);
+          if (el) { found = el; break; }
+        }
+        if (!found) {
+          // Last-resort text walk.
+          const btns = document.querySelectorAll("button");
+          for (const b of btns) {
+            const txt = (b.textContent || "").trim();
+            if (/^(reply|post|comment|save)$/i.test(txt)) { found = b; break; }
+          }
+        }
+        if (found && !found.getAttribute("data-kf-submit-watch")) {
+          found.setAttribute("data-kf-submit-watch", "1");
+        }
+        return !!found;
+      } catch (_) { return false; }
+    };
+
+    window.__kfSubmitWatcher = state;
+    return state;
+  }
+  // ===== end submit-button watcher =====
+
   // ===== Rich text extractor (preserves code, links, lists, structure) =====
   function extractRichText(el) {
     if (!el) return "";
@@ -60,6 +277,18 @@
   const isShReddit = url.includes("sh.reddit.com");
   const isSubmitPage = pathParts.includes("submit") || url.includes("/submit");
 
+  // Bare subreddit landing: /r/<sub>/ or /r/<sub>/hot|new|top|rising/...
+  // (no /comments/, no /submit/). Treated as a "create new post" context
+  // so the popup shows the same fullpost UI as on /submit/ — the only
+  // difference is Post Now opens /submit/ in a new tab vs filling in place.
+  const FEED_SORTS = new Set(["hot", "new", "top", "rising", "controversial", "best"]);
+  const tailAfterSub = subIdx !== -1 ? pathParts.slice(subIdx + 2) : [];
+  const isSubredditLanding =
+    !!subreddit &&
+    !isSubmitPage &&
+    !pathParts.includes("comments") &&
+    (tailAfterSub.length === 0 || (tailAfterSub.length === 1 && FEED_SORTS.has(tailAfterSub[0])));
+
   // ===== Submit/Create page — return early with minimal data =====
   if (isSubmitPage) {
     // Scrape available flairs (Reddit DOM varies across versions)
@@ -102,11 +331,32 @@
       focusedComment: null,
       isCommentPermalink: false,
       isSubmitPage: true,
+      isSubredditLanding: false,
       topicContext: subreddit ? "r/" + subreddit : "",
       allComments: [],
       opUsername: "",
       loggedInUser: "",
       availableFlairs,
+    };
+  }
+
+  // ===== Bare subreddit landing — same shape as submit page, just
+  //       without scraping an incidental post title from the feed. The
+  //       popup will treat this identically to /submit/. =====
+  if (isSubredditLanding) {
+    return {
+      subreddit,
+      postTitle: "",
+      postBody: "",
+      focusedComment: null,
+      isCommentPermalink: false,
+      isSubmitPage: false,
+      isSubredditLanding: true,
+      topicContext: subreddit ? "r/" + subreddit : "",
+      allComments: [],
+      opUsername: "",
+      loggedInUser: "",
+      availableFlairs: [],
     };
   }
 
@@ -269,9 +519,38 @@
     return chain;
   }
 
-  // ===== All visible comments (with author + rich text + thread context) =====
+  // ===== All visible comments (with author + rich text + thread context + score) =====
   const allComments = [];
   const seenTexts = new Set(); // deduplicate
+
+  /**
+   * Pull an upvote score off a Reddit comment element. Reddit shows the
+   * score in different elements across old/new/shreddit; we try the most
+   * common ones, fall back to 0 when nothing matches (still works — top
+   * comments just default to DOM order).
+   */
+  function extractCommentScore(el, isOld) {
+    let raw = "";
+    if (isOld) {
+      raw = el.querySelector(".score.unvoted")?.getAttribute("title") ||
+            el.querySelector(".score")?.textContent || "";
+    } else {
+      raw = el.getAttribute("score") ||
+            el.querySelector("shreddit-comment-action-row")?.getAttribute("score") ||
+            el.querySelector("[data-testid='comment-score']")?.textContent ||
+            el.querySelector("faceplate-number")?.getAttribute("number") ||
+            el.querySelector("faceplate-number")?.textContent || "";
+    }
+    raw = (raw || "").trim().toLowerCase().replace(/[,]/g, "");
+    if (!raw) return 0;
+    // Handle Reddit's compact form: "1.2k", "5.3m", etc.
+    const m = raw.match(/^(-?\d+(?:\.\d+)?)\s*([km])?$/);
+    if (!m) return parseInt(raw, 10) || 0;
+    const n = parseFloat(m[1]);
+    const mult = m[2] === "k" ? 1000 : m[2] === "m" ? 1_000_000 : 1;
+    return Math.round(n * mult);
+  }
+
   if (isOldReddit) {
     document
       .querySelectorAll(".comment")
@@ -288,7 +567,8 @@
           const hasQuote = !!bodyEl?.querySelector("blockquote");
           const hasList = !!bodyEl?.querySelector("ul, ol");
           const parentChain = getParentChain(el, true);
-          allComments.push({ author, text: body, isOP: author === opUsername, index: allComments.length, hasCode, hasLinks, hasQuote, hasList, parentChain });
+          const score = extractCommentScore(el, true);
+          allComments.push({ author, text: body, isOP: author === opUsername, index: allComments.length, score, hasCode, hasLinks, hasQuote, hasList, parentChain });
         }
       });
   } else {
@@ -319,32 +599,49 @@
         const hasQuote = !!bodyEl?.querySelector("blockquote");
         const hasList = !!bodyEl?.querySelector("ul, ol");
         const parentChain = getParentChain(el, false);
-        allComments.push({ author, text: body, isOP: author === opUsername, index: allComments.length, hasCode, hasLinks, hasQuote, hasList, parentChain });
+        const score = extractCommentScore(el, false);
+        allComments.push({ author, text: body, isOP: author === opUsername, index: allComments.length, score, hasCode, hasLinks, hasQuote, hasList, parentChain });
       }
     });
   }
 
-  // Top 5 for context string
-  const topComments = allComments.slice(0, 5).map((c) => c.text);
+  // "Viral" comments = top by score. Falls back to DOM order when scores
+  // are missing (all zero). We pick 10 so the LLM gets a broader spread
+  // of community reactions — the strongest signal for "what's hitting".
+  const topComments = [...allComments]
+    .sort((a, b) => (b.score || 0) - (a.score || 0) || a.index - b.index)
+    .slice(0, 10)
+    .map((c) => ({ text: c.text, score: c.score || 0, author: c.author, isOP: c.isOP }));
 
   // ===== Build topicContext string =====
+  //
+  // Goal: give the LLM enough context to write something that actually
+  // *fits* the community. Increased budgets vs v1:
+  //   · post body: 1.5k → 3k chars
+  //   · top comments: 5 → 10, each 200 → 400 chars
+  //   · comments sorted by upvote score (viral signal), not DOM order
+  //
+  // We label each top comment with its score so the LLM can weight them
+  // ("the 1.2k-upvote take" vs "a 5-upvote reply") when matching tone.
   let topicContext = "";
 
   if (postTitle) {
     topicContext += "Post: " + postTitle + "\n";
   }
   if (postBody) {
-    const trimmed = postBody.length > 1500 ? postBody.slice(0, 1500) + "..." : postBody;
+    const trimmed = postBody.length > 3000 ? postBody.slice(0, 3000) + "..." : postBody;
     topicContext += "Body: " + trimmed + "\n";
   }
   if (focusedComment) {
     topicContext += "\n[REPLY TO THIS COMMENT]: " + focusedComment + "\n";
   }
   if (topComments.length > 0 && !focusedComment) {
-    topicContext += "\nTop comments:\n";
+    topicContext += "\nTop comments (sorted by upvotes — these are what's resonating):\n";
     topComments.forEach((c, i) => {
-      const trimmed = c.length > 200 ? c.slice(0, 200) + "..." : c;
-      topicContext += (i + 1) + ". " + trimmed + "\n";
+      const trimmed = c.text.length > 400 ? c.text.slice(0, 400) + "..." : c.text;
+      const scoreTag = c.score > 0 ? ` [${c.score} upvotes]` : "";
+      const opTag = c.isOP ? " [OP]" : "";
+      topicContext += (i + 1) + ". u/" + c.author + scoreTag + opTag + ": " + trimmed + "\n";
     });
   }
 
@@ -423,6 +720,16 @@
     }
   }
 
+  // Thread identifier — Reddit's `t3_<id>` fullname for the focal post.
+  // Derived from the URL slug; falls back to null when we're not on a
+  // post page (subreddit listings, search, profile, etc.). Memory layer
+  // uses this to key per-thread continuity records.
+  let threadId = null;
+  try {
+    const m = window.location.href.match(/\/r\/[^/]+\/comments\/([a-z0-9]+)/i);
+    if (m) threadId = "t3_" + m[1];
+  } catch (_) {}
+
   return {
     subreddit,
     postTitle,
@@ -430,9 +737,19 @@
     focusedComment,
     isCommentPermalink,
     isSubmitPage: false,
+    isSubredditLanding: false,
     topicContext: topicContext.trim(),
     allComments,
     opUsername,
     loggedInUser,
+    threadId,
+    threadPost: threadId
+      ? {
+          title: postTitle || "",
+          url: window.location.href,
+          sub: subreddit || "",
+          author: opUsername || ""
+        }
+      : null,
   };
 })();

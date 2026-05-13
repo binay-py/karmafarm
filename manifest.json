@@ -3,9 +3,11 @@
   "name": "Karma Farming Helper",
   "version": "2.0.0",
   "description": "Generate engaging Reddit titles, posts, and comments using AI (Groq, OpenAI, Together, Ollama, and more).",
-  "permissions": ["storage", "activeTab", "scripting", "notifications", "alarms"],
+  "permissions": ["storage", "activeTab", "scripting", "alarms"],
   "host_permissions": [
+    "https://*/*",
     "https://www.reddit.com/*",
+    "https://old.reddit.com/*",
     "https://api.groq.com/*",
     "https://api.openai.com/*",
     "https://api.together.xyz/*",
@@ -17,7 +19,8 @@
     "https://generativelanguage.googleapis.com/*"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "action": {
     "default_popup": "popup/popup.html",
@@ -26,10 +29,6 @@
       "48": "assets/icons/icon48.png",
       "128": "assets/icons/icon128.png"
     }
-  },
-  "options_ui": {
-    "page": "options/options.html",
-    "open_in_tab": true
   },
   "icons": {
     "16": "assets/icons/icon16.png",

@@ -153,6 +153,9 @@ export async function callGemini({ key, model, baseUrl, prompt }) {
 export async function callOpenAILike({ key, model, url, prompt }) {
   const headers = { "Content-Type": "application/json" };
   if (key) headers["Authorization"] = "Bearer " + key;
+  // Plain request body. Strict providers (Groq) reject any unknown
+  // property — no reasoning flags, no enable_thinking. Groq is the
+  // primary path; pick non-reasoning models for the others.
   const res = await fetch(url || DEFAULT_API_URL, {
     method: "POST",
     headers,
@@ -161,21 +164,6 @@ export async function callOpenAILike({ key, model, url, prompt }) {
       messages: [{ role: "user", content: prompt }],
       temperature: 0.9,
       max_tokens: 2048,
-      // Suppress chain-of-thought OUTPUT. Some endpoints reject hard
-      // disables (`reasoning.enabled: false` → 400), so we ask the model
-      // to reason internally but not return the trace, and keep effort
-      // minimal so it doesn't burn the token budget before answering.
-      //
-      // - `reasoning.exclude: true`  → OpenRouter: emit content only, drop the CoT trace
-      // - `reasoning.effort: "low"`  → OpenRouter / OpenAI o-series: minimum CoT
-      // - `reasoning_effort: "low"`  → OpenAI direct (older field name)
-      //
-      // We deliberately do NOT send `enable_thinking: false` — Groq
-      // rejects it as an unsupported property and a few other strict
-      // providers do too. Models that use that flag (Qwen/Alibaba on
-      // their native API) aren't in our supported set.
-      reasoning: { exclude: true, effort: "low" },
-      reasoning_effort: "low",
     }),
   });
   if (!res.ok) {

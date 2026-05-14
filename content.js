@@ -568,22 +568,35 @@
           const hasList = !!bodyEl?.querySelector("ul, ol");
           const parentChain = getParentChain(el, true);
           const score = extractCommentScore(el, true);
-          allComments.push({ author, text: body, isOP: author === opUsername, index: allComments.length, score, hasCode, hasLinks, hasQuote, hasList, parentChain });
+          allComments.push({ author, text: body, isOP: author === opUsername, index: allComments.length, depth: 0, parentId: null, id: el.id || "", score, hasCode, hasLinks, hasQuote, hasList, parentChain });
         }
       });
   } else {
-    const rawCommentEls = document.querySelectorAll(
-      "shreddit-comment, [data-testid='comment'], [id^='t1_'], div[thingid^='t1_'], [data-comment-id]"
-    );
-    // Filter out elements nested inside another matched element to avoid duplicates
-    const commentEls = [...rawCommentEls].filter((el) => {
-      for (const other of rawCommentEls) {
+    // New approach: walk top-level comments, then recurse into nested
+    // children with depth tracking. The old "filter nested-inside-other"
+    // logic was DROPPING legitimate nested replies because shreddit-comment
+    // elements DO nest inside their parents — that's how the tree is laid
+    // out. Tracking depth + parentId fixes that and matches what the
+    // popup needs to render threaded comments.
+    const COMMENT_SELECTOR = "shreddit-comment, [data-testid='comment'], [id^='t1_'], div[thingid^='t1_'], [data-comment-id]";
+    const allRawEls = [...document.querySelectorAll(COMMENT_SELECTOR)];
+    // Top-level = comment elements NOT nested inside another comment element.
+    const topLevelEls = allRawEls.filter((el) => {
+      for (const other of allRawEls) {
         if (other !== el && other.contains(el)) return false;
       }
       return true;
     });
-    commentEls.forEach((el) => {
-      if (allComments.length >= 80) return;
+
+    function commentIdOf(el) {
+      return el.getAttribute("thingid") ||
+        el.getAttribute("thing-id") ||
+        el.getAttribute("data-comment-id") ||
+        el.id || "";
+    }
+
+    function collectComment(el, depth, parentId) {
+      if (allComments.length >= 120) return;
       const author =
         el.getAttribute("author") ||
         el.querySelector("[slot='authorName']")?.textContent?.trim() ||
@@ -592,6 +605,7 @@
       const bodyEl = getCommentBody(el);
       const body = bodyEl ? extractRichText(bodyEl) : "";
       const plainPreview = bodyEl?.textContent?.trim() || "";
+      const id = commentIdOf(el);
       if (body && !seenTexts.has(plainPreview)) {
         seenTexts.add(plainPreview);
         const hasCode = !!bodyEl?.querySelector("pre, code");
@@ -600,9 +614,35 @@
         const hasList = !!bodyEl?.querySelector("ul, ol");
         const parentChain = getParentChain(el, false);
         const score = extractCommentScore(el, false);
-        allComments.push({ author, text: body, isOP: author === opUsername, index: allComments.length, score, hasCode, hasLinks, hasQuote, hasList, parentChain });
+        allComments.push({
+          author,
+          text: body,
+          isOP: author === opUsername,
+          index: allComments.length,
+          depth,
+          parentId,
+          id,
+          score,
+          hasCode, hasLinks, hasQuote, hasList,
+          parentChain,
+        });
       }
-    });
+      // Recurse into nested children — only the immediate descendants
+      // that are themselves comment elements.
+      const childCommentEls = [...el.querySelectorAll(COMMENT_SELECTOR)].filter((c) => {
+        // Only direct comment-descendants (skip those nested further down).
+        const parent = c.parentElement?.closest(COMMENT_SELECTOR);
+        return parent === el;
+      });
+      for (const child of childCommentEls) {
+        collectComment(child, depth + 1, id);
+      }
+    }
+
+    for (const el of topLevelEls) {
+      if (allComments.length >= 120) break;
+      collectComment(el, 0, null);
+    }
   }
 
   // "Viral" comments = top by score. Falls back to DOM order when scores

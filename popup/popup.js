@@ -1419,6 +1419,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const item = document.createElement("div");
     item.className = "comment-item";
     item.dataset.idx = i.toString();
+    // Depth-aware indent. Cap at 5 levels then flatten so deeply-nested
+    // replies don't disappear off the right edge of the popup.
+    const depth = Math.min(5, Math.max(0, c.depth || 0));
+    if (depth > 0) {
+      item.dataset.depth = String(depth);
+      item.style.marginLeft = (depth * 12) + "px";
+    }
 
     const header = document.createElement("div");
     header.className = "comment-item-header";
@@ -2955,11 +2962,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const meta = document.createElement("span");
     meta.className = "meta";
-    const n = profile.generationCount || 0;
-    const updated = profile.lastDistilledAt
-      ? `updated ${relativeTime(profile.lastDistilledAt)}`
-      : "not yet distilled";
-    meta.textContent = `· ${n} gen${n === 1 ? "" : "s"} · ${updated}`;
+    const n = profile.studiedPostCount || 0;
+    const updated = profile.lastStudiedAt
+      ? `studied ${relativeTime(profile.lastStudiedAt)}`
+      : "not yet studied";
+    meta.textContent = `· ${n} post${n === 1 ? "" : "s"} · ${updated}`;
     head.appendChild(meta);
 
     const updateBtn = document.createElement("button");
@@ -3036,13 +3043,6 @@ document.addEventListener("DOMContentLoaded", () => {
     appendStringList(body, sub, "Banned Phrases", "bannedPhrases", profile.bannedPhrases || []);
     appendStringList(body, sub, "Community Taboos", "communityTaboos", profile.communityTaboos || []);
 
-    if (profile.lastDistillationError) {
-      const err = document.createElement("div");
-      err.className = "style-line";
-      err.style.color = "var(--red)";
-      err.textContent = "Last distillation error: " + profile.lastDistillationError;
-      body.appendChild(err);
-    }
 
     const clearRow = document.createElement("div");
     clearRow.className = "clear-row";
@@ -3050,7 +3050,7 @@ document.addEventListener("DOMContentLoaded", () => {
     clearBtn.className = "clear-btn";
     clearBtn.textContent = "Clear memory for r/" + sub;
     clearBtn.addEventListener("click", async () => {
-      if (!confirm(`Clear all memory for r/${sub}? This deletes the distilled profile (episodic events stay).`)) return;
+      if (!confirm(`Clear all memory for r/${sub}? This deletes the studied profile; it will rebuild on the next visit.`)) return;
       try {
         await chrome.runtime.sendMessage({ type: "memoryClearSub", sub });
         showToast("Cleared memory for r/" + sub);

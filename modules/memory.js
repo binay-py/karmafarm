@@ -1,42 +1,17 @@
 // ===== Memory module =====
-// All memory-related concerns: episodic events, thread continuity,
-// per-subreddit profile distillation, outcomes sampling, daily catchup,
-// prompt block builders, and the message handlers the popup talks to.
-//
-// Depends on ai.js for llmCall + pickProviderForTask (distillation
-// passes the user's preferred distill-provider id explicitly so this
-// module has no compile-time dependency on memory prefs from elsewhere).
+// Sub profiles (populated by modules/sub-study.js — the source of truth
+// flipped from user-output distillation to subreddit-driven study),
+// thread continuity for in-flight composer state, outcomes sampling for
+// posted replies, and the message handlers the popup talks to.
 
-import { llmCall, pickProviderForTask } from "./ai.js";
-
-// ===== Memory: episodic events + thread continuity (P1 storage) =====
-//
-// P1 lays the storage foundation. Distillation + retrieval injection
-// land in P2; UI surfaces in P3. The shapes here match the spec at
-// docs/superpowers/specs/2026-05-12-memory-management-design.md and
-// are append-write only — no consumer code yet beyond writes.
-
-export const EPISODIC_KEY = "episodicMemory";
-export const EPISODIC_CAP_GLOBAL = 2000;
-export const EPISODIC_CAP_PER_SUB_FLOOR = 30;
 export const THREAD_KEY = "threadMemory";
 export const THREAD_CAP = 200;
 export const THREAD_INTERACTION_CAP = 20;
 export const SUB_PROFILES_KEY = "subProfiles";
 export const MEMORY_PREFS_KEY = "memoryPrefs";
-export const DISTILL_TRIGGER_EVENT_COUNT = 10;
-export const DISTILL_TRIGGER_AGE_MS = 24 * 60 * 60 * 1000;
-export const DISTILL_RATELIMIT_BACKOFF_MS = 60 * 60 * 1000;
-export const DAILY_ALARM_NAME = "memory.daily.catchup";
-export const OUTCOMES_ALARM_NAME = "outcomes.daily";
-export const OUTCOMES_FETCH_CAP_PER_RUN = 10;
-const OUTCOMES_SAMPLE_TTL_MS = 24 * 60 * 60 * 1000;
-const OUTCOMES_FOLLOWUP_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const MEMORY_PREFS_DEFAULTS = {
-  autoDistill: true,
   distillationModel: "",   // empty = use active provider; set to a saved provider id to override
-  retainEpisodicDays: 90,
   retainThreadDays: 180,
   showInUi: true,
 };
@@ -51,47 +26,6 @@ export async function setMemoryPrefs(patch) {
   const next = { ...current, ...patch };
   await chrome.storage.local.set({ [MEMORY_PREFS_KEY]: next });
   return next;
-}
-
-/**
- * Append a fully-shaped episodic event. Evicts oldest entries from the
- * sub with the most events when the global cap is exceeded, preserving
- * the per-sub floor so infrequently-used subs aren't starved.
- */
-export async function appendEpisodic(event) {
-  try {
-    const { [EPISODIC_KEY]: list = [] } = await chrome.storage.local.get(EPISODIC_KEY);
-    list.push(event);
-    if (list.length > EPISODIC_CAP_GLOBAL) evictEpisodic(list);
-    await chrome.storage.local.set({ [EPISODIC_KEY]: list });
-  } catch (e) {
-    console.warn("[memory] appendEpisodic failed:", e);
-  }
-}
-
-export function evictEpisodic(list) {
-  // Count per sub; find the sub with the most events; drop its oldest.
-  // If every sub is already at floor, drop globally-oldest regardless.
-  while (list.length > EPISODIC_CAP_GLOBAL) {
-    const counts = {};
-    for (const e of list) counts[e.sub] = (counts[e.sub] || 0) + 1;
-    let maxSub = null;
-    let maxCount = 0;
-    for (const [sub, c] of Object.entries(counts)) {
-      if (c > maxCount && c > EPISODIC_CAP_PER_SUB_FLOOR) {
-        maxSub = sub;
-        maxCount = c;
-      }
-    }
-    if (!maxSub) {
-      // Every sub at-or-below floor — drop globally oldest.
-      list.shift();
-      continue;
-    }
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].sub === maxSub) { list.splice(i, 1); break; }
-    }
-  }
 }
 
 export async function getThreadMemory(threadId) {
@@ -165,53 +99,15 @@ export async function appendThreadInteraction(threadId, post, interaction) {
   });
 }
 
-// Light hash for pageContextHash — collisions are fine for dedupe purposes.
-export function fnv1aHash(str) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
-  }
-  return h.toString(16);
-}
-
-/**
- * Trim a long topic string to a one-line summary. Removes the
- * VIRAL CONTEXT / USER INTENT / Post: / Body: scaffolding the prompt
- * accumulated and keeps the first meaningful prose line.
- */
-export function summarizeTopic(topic) {
-  if (!topic) return "";
-  const stripped = String(topic)
-    .replace(/===[^=]*===[\s\S]*?===[^=]*===\s*/g, "") // remove our blocks
-    .replace(/^USER INTENT:\s*/m, "")
-    .replace(/^Post:\s*/m, "")
-    .replace(/^Body:\s*/m, "")
-    .trim();
-  const firstLine = stripped.split(/\n/).find((l) => l.trim().length > 10) || stripped;
-  return firstLine.slice(0, 180);
-}
-
-/** Strip out any auto-prepended block so we can isolate the user's intent. */
-export function extractIntent(topic) {
-  if (!topic) return "";
-  const m = String(topic).match(/USER INTENT:\s*([\s\S]+?)(?:\n\n|$)/);
-  if (m) return m[1].trim().slice(0, 200);
-  // No tagged intent — fall back to a short summary of whatever's there.
-  return summarizeTopic(topic).slice(0, 200);
-}
-
-// ===== P2: SubProfile storage + distillation =====
+// ===== SubProfile storage =====
 
 export function emptyProfile(sub) {
   return {
     sub,
     updatedAt: 0,
-    generationCount: 0,
-    lastDistilledAt: 0,
-    lastDistilledEventTs: 0,
-    lastDistillationError: null,
-    rateLimitedUntil: 0,
+    studyingAt: 0,
+    lastStudiedAt: 0,
+    studiedPostCount: 0,
     writingStyle: {
       tone: [],
       voice: "",
@@ -263,6 +159,28 @@ export function mergeProfiles(prior, fresh, sub) {
         ...base.writingStyle.lengthRange,
         ...fresh.writingStyle.lengthRange
       };
+    }
+    // Clamp length ranges to sane bounds — distillation has produced
+    // values like [1, 80] sentences in the past. Comments are always
+    // short on Reddit; posts have a wider but still bounded range.
+    const lr = out.writingStyle.lengthRange;
+    if (lr) {
+      if (Array.isArray(lr.comment) && lr.comment.length === 2) {
+        lr.comment = [Math.max(1, lr.comment[0] | 0), Math.min(6, Math.max(1, lr.comment[1] | 0))];
+      }
+      if (Array.isArray(lr.post) && lr.post.length === 2) {
+        lr.post = [Math.max(30, lr.post[0] | 0), Math.min(800, Math.max(60, lr.post[1] | 0))];
+      }
+    }
+    // Restrict tone field to tone-descriptor words — strip content
+    // categories like "Debugging journey" / "Problem-focused" that have
+    // historically leaked in. Heuristic: tone words are short (≤2 words)
+    // and lowercase-friendly.
+    if (Array.isArray(out.writingStyle.tone)) {
+      out.writingStyle.tone = out.writingStyle.tone
+        .map((t) => String(t || "").trim())
+        .filter((t) => t.length > 0 && t.split(/\s+/).length <= 2)
+        .slice(0, 4);
     }
   }
 
@@ -346,171 +264,6 @@ export function clamp01(n) {
   return Math.max(0, Math.min(1, v));
 }
 
-/** Pull recent episodic events for a given sub (most recent last). */
-export async function getEpisodicForSub(sub, limit) {
-  const key = (sub || "").replace(/^r\//, "").toLowerCase();
-  const { [EPISODIC_KEY]: list = [] } = await chrome.storage.local.get(EPISODIC_KEY);
-  const out = [];
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].sub === key) {
-      out.push(list[i]);
-      if (out.length >= limit) break;
-    }
-  }
-  return out.reverse();
-}
-
-export function condenseEpisodicForPrompt(events) {
-  return events.map((e, i) => {
-    const head = `#${i + 1} [${e.mode || "?"}${e.tone && e.tone !== "default" ? "/" + e.tone : ""}]`;
-    const intent = e.intent ? ` intent: ${e.intent}` : "";
-    const ctx = e.pageContextSummary ? ` ctx: ${e.pageContextSummary}` : "";
-    const out = e.output ? `\n   out: ${String(e.output).slice(0, 220)}` : "";
-    const posted = e.posted ? " (posted)" : "";
-    return `${head}${intent}${ctx}${out}${posted}`;
-  }).join("\n");
-}
-
-/** Pull thread interactions belonging to a sub that have a sampled
- *  outcome. Returns shaped records the distillation prompt can ingest
- *  directly: { text, upvotes, removed, mode }. Mode is inferred from the
- *  postUrl shape — `/comments/<id>/<slug>/<commentId>` paths are
- *  comments, plain post permalinks are posts. */
-export async function getOutcomesForSub(sub) {
-  const key = (sub || "").replace(/^r\//, "").toLowerCase();
-  if (!key) return [];
-  const subSegment = `/r/${key}/`;
-  const { [THREAD_KEY]: threadMemory = {} } = await chrome.storage.local.get(THREAD_KEY);
-  if (!threadMemory || typeof threadMemory !== "object") return [];
-
-  const out = [];
-  for (const thread of Object.values(threadMemory)) {
-    if (!thread || !Array.isArray(thread.interactions)) continue;
-    for (const it of thread.interactions) {
-      if (!it || !it.outcome || !it.postUrl) continue;
-      // Case-insensitive sub match so `/r/MakeABuck/` and `/r/makeabuck/`
-      // both resolve to the same key.
-      if (!String(it.postUrl).toLowerCase().includes(subSegment)) continue;
-      out.push({
-        text: String(it.userGenerated || "").slice(0, 400),
-        upvotes: Number.isFinite(it.outcome.upvotes) ? it.outcome.upvotes : 0,
-        removed: !!it.outcome.removed,
-        mode: detectModeFromPostUrl(it.postUrl, it),
-      });
-    }
-  }
-  return out;
-}
-
-/** Best-effort: tell post vs comment from the URL shape. A Reddit
- *  comment permalink has a sixth path segment after /comments/<id>/<slug>/,
- *  the comment id. Falls back to `interaction.commentId` if URL parsing
- *  is ambiguous. */
-export function detectModeFromPostUrl(postUrl, interaction) {
-  try {
-    const u = new URL(postUrl, "https://www.reddit.com");
-    const parts = u.pathname.split("/").filter(Boolean);
-    // ["r", sub, "comments", id, slug, optional-commentId]
-    const ci = parts.indexOf("comments");
-    if (ci !== -1 && parts.length > ci + 4) return "comment";
-  } catch (_) { /* fall through */ }
-  if (interaction && interaction.commentId) return "comment";
-  return "post";
-}
-
-export function buildDistillationPrompt({ sub, events, hotPosts, rules, priorProfile, pinned, outcomes }) {
-  const hotBlock = (hotPosts || []).slice(0, 10).map((p, i) =>
-    `#${i + 1} (${p.score || 0}↑) ${p.title || ""}${p.body ? "\n   " + String(p.body).slice(0, 240) : ""}`
-  ).join("\n");
-  const rulesBlock = (rules || []).slice(0, 8).map((r) =>
-    `- ${r.shortName || ""}: ${String(r.description || "").slice(0, 160)}`
-  ).join("\n");
-
-  // Split user-submitted outcomes into winners / losers so the LLM gets
-  // an explicit "this landed" vs "this died" signal alongside the hot
-  // posts (which are someone else's text). >10 upvotes and not removed
-  // counts as a win; removed OR <2 upvotes counts as a fail. Anything
-  // in between is ambiguous and skipped.
-  const outcomesList = Array.isArray(outcomes) ? outcomes : [];
-  const landed = outcomesList.filter((o) => o && !o.removed && (o.upvotes || 0) > 10);
-  const failed = outcomesList.filter((o) => o && (o.removed || (o.upvotes || 0) < 2));
-  const fmtOutcome = (o, i) => {
-    const tag = `[${o.mode || "?"}${o.removed ? " · removed" : ""} · ${o.upvotes || 0}↑]`;
-    const text = String(o.text || "").replace(/\s+/g, " ").slice(0, 280);
-    return `#${i + 1} ${tag} ${text}`;
-  };
-  const landedBlock = landed.length ? landed.slice(0, 8).map(fmtOutcome).join("\n") : "  (none yet)";
-  const failedBlock = failed.length ? failed.slice(0, 8).map(fmtOutcome).join("\n") : "  (none yet)";
-
-  const priorJson = priorProfile ? JSON.stringify({
-    writingStyle: priorProfile.writingStyle,
-    whatWorksForPosts: priorProfile.whatWorksForPosts,
-    whatFailsForPosts: priorProfile.whatFailsForPosts,
-    whatWorksForComments: priorProfile.whatWorksForComments,
-    whatFailsForComments: priorProfile.whatFailsForComments,
-    whatWorks: priorProfile.whatWorks,
-    whatFails: priorProfile.whatFails,
-    openerPatterns: priorProfile.openerPatterns,
-    viralFormulas: priorProfile.viralFormulas,
-    bannedPhrases: priorProfile.bannedPhrases,
-    communityTaboos: priorProfile.communityTaboos,
-  }, null, 2) : "null";
-  const pinnedJson = JSON.stringify(pinned || [], null, 2);
-
-  return [
-    `You're a Reddit community analyst building a profile for r/${sub}.`,
-    ``,
-    `INPUTS:`,
-    `- Recent hot posts that succeeded on this sub:`,
-    hotBlock || "  (none cached)",
-    ``,
-    `- Recent generations the user produced for this sub:`,
-    events.length ? condenseEpisodicForPrompt(events) : "  (none)",
-    ``,
-    `POSTS THAT LANDED (user-submitted, >10 upvotes, not removed):`,
-    landedBlock,
-    ``,
-    `POSTS THAT FAILED (user-submitted, removed OR <2 upvotes):`,
-    failedBlock,
-    ``,
-    `- Subreddit rules:`,
-    rulesBlock || "  (none)",
-    ``,
-    `- Existing community profile (refine — don't reset):`,
-    priorJson,
-    ``,
-    `- User's pinned edits (preserve EXACTLY in your output):`,
-    pinnedJson,
-    ``,
-    `OUTPUT a JSON object with EXACTLY these keys:`,
-    `  writingStyle, whatWorksForPosts, whatFailsForPosts,`,
-    `  whatWorksForComments, whatFailsForComments,`,
-    `  openerPatterns, viralFormulas, bannedPhrases, communityTaboos`,
-    ``,
-    `Shape:`,
-    `  writingStyle: { tone: string[], voice: string, lengthRange: { post: [min,max], comment: [min,max] }, formality: "low"|"medium"|"high" }`,
-    `  whatWorksForPosts: [{ pattern: string, confidence: number 0..1 }]`,
-    `  whatFailsForPosts: [{ pattern: string, confidence: number 0..1 }]`,
-    `  whatWorksForComments: [{ pattern: string, confidence: number 0..1 }]`,
-    `  whatFailsForComments: [{ pattern: string, confidence: number 0..1 }]`,
-    `  openerPatterns: string[]`,
-    `  viralFormulas: [{ name: string, structure: string }]`,
-    `  bannedPhrases: string[]`,
-    `  communityTaboos: string[]`,
-    ``,
-    `RULES:`,
-    `- Be specific. "underdog founder narrative" > "be authentic".`,
-    `- 5-10 items per list. Quality over quantity.`,
-    `- The "...ForPosts" lists describe what works/fails for top-level POSTS (titles, hooks, body structure).`,
-    `- The "...ForComments" lists describe what works/fails for COMMENTS (replies inside a thread — tone, length, agreeability).`,
-    `- Use POSTS THAT LANDED / FAILED as the strongest signal — those are this user's own data.`,
-    `- DO NOT contradict the user's pinned edits.`,
-    `- If the existing profile has good items, keep them — only replace ones that the new data contradicts.`,
-    ``,
-    `OUTPUT ONLY the JSON. No prose, no markdown fences.`
-  ].join("\n");
-}
-
 export function parseDistillationJson(raw) {
   if (!raw) return null;
   let s = String(raw).trim();
@@ -523,238 +276,6 @@ export function parseDistillationJson(raw) {
   const slice = s.slice(first, last + 1);
   try { return JSON.parse(slice); }
   catch { return null; }
-}
-
-// Single-flight gate so two distillations of the same sub can't race.
-export const _distillInFlight = new Map();
-
-/** Run a distillation pass for one sub. Returns the merged profile,
- *  or null on failure (existing profile untouched). */
-export async function distillSubProfile(sub, opts = {}) {
-  const key = (sub || "").replace(/^r\//, "").toLowerCase();
-  if (!key) return null;
-  if (_distillInFlight.has(key)) return _distillInFlight.get(key);
-
-  const work = (async () => {
-    const prior = (await getSubProfile(key)) || emptyProfile(key);
-    if (prior.rateLimitedUntil && Date.now() < prior.rateLimitedUntil && !opts.force) {
-      return prior;
-    }
-
-    const events = await getEpisodicForSub(key, 30);
-    if (events.length === 0 && !prior.generationCount && !opts.force) {
-      return prior; // Nothing to learn from yet.
-    }
-
-    const [{ subRulesCache = {} }, { hotPostsCache = {} }] = await Promise.all([
-      chrome.storage.local.get("subRulesCache"),
-      chrome.storage.local.get("hotPostsCache"),
-    ]);
-    const rules = subRulesCache[key]?.rules || [];
-    const hotPosts = hotPostsCache[key]?.posts || [];
-
-    const pinned = [
-      ...(prior.whatWorks || []).filter((i) => i?.pinned),
-      ...(prior.whatFails || []).filter((i) => i?.pinned),
-      ...(prior.whatWorksForPosts || []).filter((i) => i?.pinned),
-      ...(prior.whatFailsForPosts || []).filter((i) => i?.pinned),
-      ...(prior.whatWorksForComments || []).filter((i) => i?.pinned),
-      ...(prior.whatFailsForComments || []).filter((i) => i?.pinned),
-    ];
-
-    const outcomes = await getOutcomesForSub(key);
-
-    const prompt = buildDistillationPrompt({
-      sub: key, events, hotPosts, rules, priorProfile: prior, pinned, outcomes
-    });
-
-    let raw = null;
-    let usedModel = "active";
-    try {
-      // The ai module decoupled distill resolution from memory prefs —
-      // the caller passes the preferred provider id explicitly.
-      const prefs = await getMemoryPrefs();
-      const distillationModel = prefs.distillationModel;
-      const cfg = await pickProviderForTask("distill", { distillationModel });
-      if (!cfg) {
-        await saveSubProfile({ ...prior, lastDistillationError: "no-provider", updatedAt: Date.now() });
-        return prior;
-      }
-      usedModel = cfg.providerId;
-      raw = await llmCall(prompt, { task: "distill", distillationModel });
-    } catch (e) {
-      const msg = String(e?.message || e);
-      const isRate = /429|rate/i.test(msg);
-      const patch = {
-        ...prior,
-        lastDistillationError: msg.slice(0, 200),
-        rateLimitedUntil: isRate ? Date.now() + DISTILL_RATELIMIT_BACKOFF_MS : 0,
-        updatedAt: Date.now()
-      };
-      await saveSubProfile(patch);
-      return prior;
-    }
-
-    const parsed = parseDistillationJson(raw);
-    if (!parsed) {
-      await saveSubProfile({ ...prior, lastDistillationError: "parse-failed", updatedAt: Date.now() });
-      return prior;
-    }
-
-    const merged = mergeProfiles(prior, parsed, key);
-    const eventsCount = await countEpisodicForSub(key);
-    const distilledAt = Date.now();
-    // Cap lastDistilledEventTs to the timestamp of the last event we
-    // actually fed in. Anything appended *after* this point is NOT
-    // included in the purge below — we only discard raw signal that
-    // was actually consumed.
-    const lastDistilledEventTs = events.length
-      ? events[events.length - 1].ts
-      : prior.lastDistilledEventTs || 0;
-    const next = {
-      ...merged,
-      sub: key,
-      updatedAt: distilledAt,
-      lastDistilledAt: distilledAt,
-      lastDistilledEventTs,
-      generationCount: eventsCount,
-      lastDistillationError: null,
-      rateLimitedUntil: 0,
-      lastDistillationModel: usedModel
-    };
-    await saveSubProfile(next);
-
-    // Funnel: raw → distilled → discard raw. Only purge events that
-    // actually fed this pass (ts <= lastDistilledEventTs) and only
-    // thread interactions that have already been sampled AND were
-    // submitted before this distillation timestamp.
-    try {
-      await purgeAfterDistillation({
-        sub: key,
-        lastDistilledEventTs,
-        distilledAt,
-      });
-    } catch (e) {
-      console.warn("[memory] purge after distillation failed for", key, e);
-    }
-
-    return next;
-  })().finally(() => _distillInFlight.delete(key));
-
-  _distillInFlight.set(key, work);
-  return work;
-}
-
-export async function countEpisodicForSub(sub) {
-  const key = (sub || "").replace(/^r\//, "").toLowerCase();
-  const { [EPISODIC_KEY]: list = [] } = await chrome.storage.local.get(EPISODIC_KEY);
-  let n = 0;
-  for (const e of list) if (e.sub === key) n++;
-  return n;
-}
-
-/** Funnel discard step. Called after a distillation pass successfully
- *  saves a new profile for `sub`:
- *
- *  - Drops episodic events for `sub` whose ts <= lastDistilledEventTs
- *    (i.e. the events that actually fed this distillation; newer ones
- *    stay for the next pass).
- *  - Drops thread interactions whose outcome.sampledAt is set AND
- *    whose submittedAt is < distilledAt AND whose postUrl belongs to
- *    this sub. Removes the whole thread record when its interactions
- *    array becomes empty.
- *
- *  Conservative on purpose: never touches events that weren't part of
- *  the distillation window, never touches interactions that haven't
- *  been sampled yet (outcome still missing). */
-export async function purgeAfterDistillation({ sub, lastDistilledEventTs, distilledAt }) {
-  const key = (sub || "").replace(/^r\//, "").toLowerCase();
-  if (!key) return;
-
-  // 1) Prune episodic events that fed this distillation.
-  try {
-    const { [EPISODIC_KEY]: list = [] } = await chrome.storage.local.get(EPISODIC_KEY);
-    if (Array.isArray(list) && list.length) {
-      const kept = list.filter((e) => {
-        if (!e) return false;
-        if (e.sub !== key) return true; // not our sub — leave alone
-        const ts = e.ts || 0;
-        // Drop only events whose ts is at or before the cutoff.
-        return !(ts && lastDistilledEventTs && ts <= lastDistilledEventTs);
-      });
-      if (kept.length !== list.length) {
-        await chrome.storage.local.set({ [EPISODIC_KEY]: kept });
-      }
-    }
-  } catch (e) {
-    console.warn("[memory] episodic purge failed:", e);
-  }
-
-  // 2) Prune thread interactions that were already sampled + submitted
-  //    before this distillation.
-  try {
-    const { [THREAD_KEY]: threadMemory = {} } = await chrome.storage.local.get(THREAD_KEY);
-    if (!threadMemory || typeof threadMemory !== "object") return;
-
-    const subSegment = `/r/${key}/`;
-    let mutated = false;
-
-    for (const [threadId, thread] of Object.entries(threadMemory)) {
-      if (!thread || !Array.isArray(thread.interactions)) continue;
-
-      const keptInteractions = thread.interactions.filter((it) => {
-        if (!it) return false;
-        // Only consider interactions belonging to this sub.
-        const inSub = it.postUrl && String(it.postUrl).toLowerCase().includes(subSegment);
-        if (!inSub) return true;
-        const sampled = it.outcome && it.outcome.sampledAt;
-        const submittedBeforeDistill = it.submittedAt && it.submittedAt < distilledAt;
-        // Drop only if BOTH conditions hold.
-        return !(sampled && submittedBeforeDistill);
-      });
-
-      if (keptInteractions.length !== thread.interactions.length) {
-        mutated = true;
-        if (keptInteractions.length === 0) {
-          delete threadMemory[threadId];
-        } else {
-          threadMemory[threadId] = { ...thread, interactions: keptInteractions };
-        }
-      }
-    }
-
-    if (mutated) {
-      await chrome.storage.local.set({ [THREAD_KEY]: threadMemory });
-    }
-  } catch (e) {
-    console.warn("[memory] thread purge failed:", e);
-  }
-}
-
-/** Decide whether to kick off a distillation for `sub`. Cheap, runs
- *  after every successful generate. */
-export async function maybeDistill(sub, opts = {}) {
-  const key = (sub || "").replace(/^r\//, "").toLowerCase();
-  if (!key) return;
-  const prefs = await getMemoryPrefs();
-  if (!prefs.autoDistill && !opts.force) return;
-
-  const profile = (await getSubProfile(key)) || emptyProfile(key);
-  if (profile.rateLimitedUntil && Date.now() < profile.rateLimitedUntil) return;
-
-  const events = await getEpisodicForSub(key, 200);
-  const lastTs = profile.lastDistilledEventTs || 0;
-  const newSince = events.filter((e) => (e.ts || 0) > lastTs).length;
-  const ageMs = profile.lastDistilledAt ? Date.now() - profile.lastDistilledAt : Infinity;
-
-  const eligible =
-    opts.force ||
-    newSince >= DISTILL_TRIGGER_EVENT_COUNT ||
-    (events.length > 0 && ageMs >= DISTILL_TRIGGER_AGE_MS);
-
-  if (!eligible) return;
-  // Fire-and-forget; failures inside are non-fatal.
-  distillSubProfile(key).catch(() => {});
 }
 
 /** Format a SUB MEMORY block for prompt injection, or "" if the
@@ -826,7 +347,7 @@ export function formatSubMemoryBlock(sub, profile, mode) {
   const hasContent = toneStr || ws.voice || lengthBit || works.length || openers.length;
   if (!hasContent) return "";
 
-  const lines = [`=== r/${sub} MEMORY (${profile.generationCount || 0} gens) ===`];
+  const lines = [`=== r/${sub} MEMORY (studied ${profile.studiedPostCount || 0} posts) ===`];
   if (toneStr || ws.voice) {
     const parts = [];
     if (toneStr) parts.push(toneStr);
@@ -861,239 +382,6 @@ export function formatThreadMemoryBlock(thread) {
   return lines.join("\n");
 }
 
-// ===== Outcomes sampling =====
-
-/** Daily alarm sampler: walks threadMemory, finds interactions that have
- *  been submitted to Reddit (have submittedAt + postUrl) and either have
- *  never been sampled, were sampled >24h ago, or were submitted within
- *  the 7-day follow-up window. Fetches the Reddit JSON for each post,
- *  records score/comment count/removed status under `outcome`.
- *
- *  Capped at OUTCOMES_FETCH_CAP_PER_RUN (10) per run so we stay polite to
- *  Reddit. Failures are non-fatal — outcome stays unset and the next run
- *  retries. */
-export async function runOutcomesSample() {
-  try {
-    const { [THREAD_KEY]: threadMemory = {} } = await chrome.storage.local.get(THREAD_KEY);
-    if (!threadMemory || typeof threadMemory !== "object") return;
-
-    const now = Date.now();
-    const candidates = []; // { threadId, idx, postUrl }
-    for (const [threadId, thread] of Object.entries(threadMemory)) {
-      if (!thread || !Array.isArray(thread.interactions)) continue;
-      for (let i = 0; i < thread.interactions.length; i++) {
-        const it = thread.interactions[i];
-        if (!it || !it.submittedAt || !it.postUrl) continue;
-        const sampledAt = it.outcome?.sampledAt || 0;
-        const submittedAt = it.submittedAt || 0;
-        const noOutcome = !it.outcome;
-        const stale = sampledAt && (now - sampledAt) > OUTCOMES_SAMPLE_TTL_MS;
-        const inFollowupWindow = submittedAt && (now - submittedAt) < OUTCOMES_FOLLOWUP_WINDOW_MS;
-        // Sample if: never sampled, OR last sample is stale, OR still within
-        // the 7-day follow-up window (catches early-day growth even if a
-        // sample was taken yesterday).
-        if (noOutcome || stale || inFollowupWindow) {
-          candidates.push({ threadId, idx: i, postUrl: it.postUrl });
-        }
-      }
-    }
-
-    if (candidates.length === 0) return;
-
-    // Prioritise never-sampled first, then oldest-sample first. Keeps the
-    // backlog draining instead of hammering the same record.
-    candidates.sort((a, b) => {
-      const ao = threadMemory[a.threadId].interactions[a.idx].outcome?.sampledAt || 0;
-      const bo = threadMemory[b.threadId].interactions[b.idx].outcome?.sampledAt || 0;
-      return ao - bo;
-    });
-
-    const batch = candidates.slice(0, OUTCOMES_FETCH_CAP_PER_RUN);
-    let mutated = false;
-
-    for (const c of batch) {
-      try {
-        const outcome = await fetchOutcomeForPostUrl(c.postUrl);
-        if (!outcome) continue;
-        const thread = threadMemory[c.threadId];
-        if (!thread || !Array.isArray(thread.interactions)) continue;
-        const it = thread.interactions[c.idx];
-        if (!it) continue;
-        it.outcome = outcome;
-        mutated = true;
-      } catch (e) {
-        // Non-fatal — leave outcome unset, next run retries.
-        console.warn("[outcomes] sample failed for", c.postUrl, e?.message || e);
-      }
-    }
-
-    if (mutated) {
-      await chrome.storage.local.set({ [THREAD_KEY]: threadMemory });
-    }
-  } catch (e) {
-    console.warn("[outcomes] runOutcomesSample failed:", e);
-  }
-}
-
-/** Fetch a single Reddit post's outcome (upvotes / comment count / removed
- *  status) from `<postUrl>.json`. Mirrors fetchHotPosts' fallback to
- *  old.reddit on 403/429. Returns null on failure so the caller leaves
- *  the prior outcome untouched. */
-export async function fetchOutcomeForPostUrl(postUrl) {
-  if (!postUrl) return null;
-  const jsonUrl = buildRedditJsonUrl(postUrl);
-  if (!jsonUrl) return null;
-
-  let res;
-  try {
-    res = await fetch(jsonUrl, { credentials: "include" });
-    if (res.status === 403 || res.status === 429) {
-      const oldUrl = jsonUrl.replace("://www.reddit.com", "://old.reddit.com");
-      res = await fetch(oldUrl, { credentials: "include" });
-    }
-  } catch (e) {
-    return null;
-  }
-  if (!res || !res.ok) return null;
-
-  let json;
-  try { json = await res.json(); } catch { return null; }
-
-  // Reddit single-post endpoint returns [postListing, commentListing].
-  const postListing = Array.isArray(json) ? json[0] : json;
-  const postData = postListing?.data?.children?.[0]?.data;
-  if (!postData) return null;
-
-  const upvotes = Number.isFinite(postData.score) ? postData.score : 0;
-  const commentCount = Number.isFinite(postData.num_comments) ? postData.num_comments : 0;
-  const removed = !!(postData.removed_by_category || postData.removed);
-
-  return {
-    sampledAt: Date.now(),
-    upvotes,
-    commentCount,
-    removed,
-  };
-}
-
-/** Normalize a Reddit post URL into the JSON endpoint variant. Accepts
- *  www.reddit.com / old.reddit.com / np.reddit.com / reddit.com / paths
- *  with or without trailing slash; returns null for non-Reddit input. */
-export function buildRedditJsonUrl(postUrl) {
-  if (!postUrl) return null;
-  let s = String(postUrl).trim();
-  if (!s) return null;
-  // Drop any query string / hash before tacking on .json.
-  s = s.split("#")[0].split("?")[0];
-  if (s.endsWith("/")) s = s.slice(0, -1);
-  if (s.endsWith(".json")) return s.startsWith("http") ? s : `https://www.reddit.com${s}`;
-  if (/^https?:\/\//i.test(s)) {
-    // Force www.reddit.com so the JSON endpoint is consistent; the 403
-    // fallback in the caller will retry against old.reddit.
-    s = s.replace(/^https?:\/\/(?:www\.|old\.|np\.)?reddit\.com/i, "https://www.reddit.com");
-    return s + ".json";
-  }
-  if (s.startsWith("/")) return `https://www.reddit.com${s}.json`;
-  return null;
-}
-
-/** Kept for back-compat: anything importing the old stub name still
- *  works. Prefer runOutcomesSample directly. */
-export async function outcomesScheduleSample() { return runOutcomesSample(); }
-
-// ===== Daily catchup + pruning + alarms =====
-
-/** Prune episodic + thread by age, respecting memoryPrefs.retain* days.
- *  retain == 0 means "keep forever". Returns counts for logging. */
-export async function pruneByAge() {
-  const prefs = await getMemoryPrefs();
-  const epDays = prefs.retainEpisodicDays;
-  const thDays = prefs.retainThreadDays;
-  const now = Date.now();
-  let prunedEp = 0, prunedTh = 0;
-
-  if (typeof epDays === "number" && epDays > 0) {
-    const cutoff = now - epDays * 24 * 60 * 60 * 1000;
-    const { [EPISODIC_KEY]: list = [] } = await chrome.storage.local.get(EPISODIC_KEY);
-    const next = list.filter((e) => (e.ts || 0) >= cutoff);
-    prunedEp = list.length - next.length;
-    if (prunedEp > 0) await chrome.storage.local.set({ [EPISODIC_KEY]: next });
-  }
-
-  if (typeof thDays === "number" && thDays > 0) {
-    const cutoff = now - thDays * 24 * 60 * 60 * 1000;
-    const { [THREAD_KEY]: threads = {} } = await chrome.storage.local.get(THREAD_KEY);
-    const ids = Object.keys(threads);
-    for (const id of ids) {
-      const t = threads[id];
-      if (!t) { delete threads[id]; prunedTh++; continue; }
-      if ((t.lastVisitedAt || t.firstSeenAt || 0) < cutoff) {
-        delete threads[id];
-        prunedTh++;
-      }
-    }
-    if (prunedTh > 0) await chrome.storage.local.set({ [THREAD_KEY]: threads });
-  }
-
-  return { prunedEp, prunedTh };
-}
-
-// Ensure the daily memory catchup alarm is registered. Runs on install
-// and on every service-worker startup (cheap idempotent create).
-export async function ensureDailyMemoryAlarm() {
-  try {
-    const existing = await chrome.alarms.get(DAILY_ALARM_NAME);
-    if (!existing) {
-      await chrome.alarms.create(DAILY_ALARM_NAME, {
-        delayInMinutes: 60,
-        periodInMinutes: 24 * 60
-      });
-    }
-  } catch (_) {}
-}
-
-// Ensure the daily outcomes-sampling alarm is registered. Same idempotent
-// install pattern as ensureDailyMemoryAlarm — runs on install + SW boot.
-export async function ensureOutcomesDailyAlarm() {
-  try {
-    const existing = await chrome.alarms.get(OUTCOMES_ALARM_NAME);
-    if (!existing) {
-      await chrome.alarms.create(OUTCOMES_ALARM_NAME, {
-        delayInMinutes: 90,
-        periodInMinutes: 24 * 60
-      });
-    }
-  } catch (_) {}
-}
-
-/** Walks every sub that has a profile and any sub with episodic events
- *  but no profile yet; calls maybeDistill for stale ones. Also runs
- *  age-based pruning per memoryPrefs.retain* days. Daily cadence. */
-export async function runDailyMemoryCatchup() {
-  try {
-    // Prune first so distillation sees the trimmed event window.
-    try { await pruneByAge(); } catch (_) {}
-
-    const prefs = await getMemoryPrefs();
-    if (!prefs.autoDistill) return;
-
-    const [{ [SUB_PROFILES_KEY]: profiles = {} }, { [EPISODIC_KEY]: events = [] }] =
-      await Promise.all([
-        chrome.storage.local.get(SUB_PROFILES_KEY),
-        chrome.storage.local.get(EPISODIC_KEY),
-      ]);
-
-    const subs = new Set(Object.keys(profiles));
-    for (const e of events) if (e.sub) subs.add(e.sub);
-
-    for (const sub of subs) {
-      try { await maybeDistill(sub); } catch (_) {}
-    }
-  } catch (e) {
-    console.warn("[memory] daily catchup failed:", e);
-  }
-}
-
 // ===== Message handlers =====
 
 export async function handleMemoryGetPrefs() {
@@ -1112,15 +400,6 @@ export async function handleMemoryGetSubProfile({ sub }) {
 export async function handleMemoryListSubProfiles() {
   const { [SUB_PROFILES_KEY]: profiles = {} } = await chrome.storage.local.get(SUB_PROFILES_KEY);
   return { profiles };
-}
-
-export async function handleMemoryDistillSub({ sub, force }) {
-  try {
-    const profile = await distillSubProfile(sub, { force: !!force });
-    return { ok: true, profile };
-  } catch (e) {
-    return { ok: false, error: String(e?.message || e) };
-  }
 }
 
 /** Edit a single item in a profile list (pin/unpin/edit/delete). */
@@ -1162,7 +441,6 @@ export async function handleMemoryClearSub({ sub }) {
 
 export async function handleMemoryResetAll() {
   await chrome.storage.local.set({
-    [EPISODIC_KEY]: [],
     [SUB_PROFILES_KEY]: {},
     [THREAD_KEY]: {},
   });
@@ -1176,27 +454,22 @@ export async function handleMemoryTouchThread({ threadId, post }) {
   return { ok: true };
 }
 
-/* ===== Thread interaction schema (Phase 0 lock) =====
+/* ===== Thread interaction schema =====
  *
  * threadMemory[threadId].interactions[i] = {
  *   commentId: string | null,
  *   parentChain: string[],
- *   userGenerated: string,         // the text we filled into Reddit's box
- *   filledAt: number,              // ts when popup successfully injected
- *   submittedAt?: number,          // ts when content script detected the
- *                                  //   user pressed Reddit's submit button
- *   postUrl?: string,              // resolved Reddit URL (set for new
- *                                  //   posts via tabs.onUpdated redirect)
- *   outcome?: {                    // sampled async by the daily alarm
- *     sampledAt: number,
- *     upvotes: number,
- *     commentCount: number,
- *     removed: boolean,
- *   }
+ *   userGenerated: string,   // the text we filled into Reddit's box
+ *   filledAt: number,        // ts when popup successfully injected
+ *   submittedAt?: number,    // ts when content script detected Reddit's
+ *                            //   own submit button click
+ *   postUrl?: string,        // resolved Reddit URL (set for new posts
+ *                            //   via tabs.onUpdated redirect)
  * }
  *
- * Lifecycle: filled → submitted (optional) → outcome sampled (optional)
- *            → distillation consumes → record purged.
+ * Lifecycle: filled → submitted (optional). Drives the "↩ N prior
+ * replies in this thread" popup badge only — no outcome sampling.
+ * Capped at THREAD_CAP threads (oldest by lastVisitedAt evicted first).
  * ============================================================ */
 
 /** Popup tells us "the user clicked Reply/Post in the result card and we

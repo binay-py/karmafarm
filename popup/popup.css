@@ -435,6 +435,18 @@ input::placeholder, textarea::placeholder { color: var(--text2); opacity: 0.5; }
   box-shadow: 0 0 0 3px rgba(255,69,0,0.08);
 }
 
+/* Depth indicator — small accent left-border on nested replies so the
+   tree structure is visible. margin-left is set inline by createCommentCard
+   based on c.depth (capped at 5 levels). */
+.comment-item[data-depth] {
+  border-left: 2px solid var(--border);
+}
+.comment-item[data-depth="1"] { border-left-color: var(--accent); }
+.comment-item[data-depth="2"] { border-left-color: var(--accent); opacity: 0.95; }
+.comment-item[data-depth="3"] { border-left-color: var(--accent); opacity: 0.9; }
+.comment-item[data-depth="4"] { border-left-color: var(--accent); opacity: 0.85; }
+.comment-item[data-depth="5"] { border-left-color: var(--accent); opacity: 0.8; }
+
 .comment-item-header {
   display: flex;
   align-items: center;

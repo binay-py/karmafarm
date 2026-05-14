@@ -18,13 +18,6 @@ import {
 } from "./modules/ai.js";
 
 import {
-  // Alarm names + tick handlers + idempotent alarm installers
-  DAILY_ALARM_NAME,
-  OUTCOMES_ALARM_NAME,
-  runDailyMemoryCatchup,
-  runOutcomesSample,
-  ensureDailyMemoryAlarm,
-  ensureOutcomesDailyAlarm,
   // JSON-from-prose parser reused by handleProjectImportFromUrl
   parseDistillationJson,
   // Memory message handlers (registered in MESSAGE_HANDLERS)
@@ -32,7 +25,6 @@ import {
   handleMemorySetPrefs,
   handleMemoryGetSubProfile,
   handleMemoryListSubProfiles,
-  handleMemoryDistillSub,
   handleMemoryUpdateProfileItem,
   handleMemoryClearSub,
   handleMemoryResetAll,
@@ -41,6 +33,9 @@ import {
   handleMemoryMarkFilled,
   handleMemoryConfirmSubmitted,
 } from "./modules/memory.js";
+
+import { studySub } from "./modules/sub-study.js";
+import { installSubTracker } from "./modules/sub-tracker.js";
 
 import {
   // Rules handler registered in MESSAGE_HANDLERS. The other reddit
@@ -87,7 +82,7 @@ const MESSAGE_HANDLERS = {
   memorySetPrefs: handleMemorySetPrefs,
   memoryGetSubProfile: handleMemoryGetSubProfile,
   memoryListSubProfiles: handleMemoryListSubProfiles,
-  memoryDistillSub: handleMemoryDistillSub,
+  memoryDistillSub: handleMemoryStudySub,
   memoryUpdateProfileItem: handleMemoryUpdateProfileItem,
   memoryClearSub: handleMemoryClearSub,
   memoryResetAll: handleMemoryResetAll,
@@ -263,8 +258,9 @@ async function handleAiTestProvider({ id }) {
   }
 }
 
-// (Memory message handlers, pruneByAge, outcomes sampling, and thread
-//  interaction schema all live in modules/memory.js)
+// (Memory message handlers, outcomes sampling, and thread interaction
+//  schema all live in modules/memory.js. Sub-driven profile studies
+//  live in modules/sub-study.js, triggered from modules/sub-tracker.js.)
 
 /** Content-script submit watcher fires this when the user clicks Reddit's
  *  own reply/post button within ~30s of a fill. Pure delegation to
@@ -328,32 +324,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 
 
-// Background alarm dispatcher — currently only memory + outcomes ticks.
-chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === DAILY_ALARM_NAME) {
-    await runDailyMemoryCatchup();
-    return;
-  }
-  if (alarm.name === OUTCOMES_ALARM_NAME) {
-    await runOutcomesSample();
-    return;
-  }
-});
-
-// (ensureDailyMemoryAlarm / ensureOutcomesDailyAlarm / runDailyMemoryCatchup
-//  live in modules/memory.js — registration call-sites stay here so the
-//  service worker keeps its install + startup hooks.)
-
+// Sub-profile studies fire on demand via the sub-tracker tab listener;
+// no global "every 24h" sweep exists by design.
 chrome.runtime.onInstalled?.addListener(() => {
-  ensureDailyMemoryAlarm();
-  ensureOutcomesDailyAlarm();
+  installSubTracker();
 });
 chrome.runtime.onStartup?.addListener(() => {
-  ensureDailyMemoryAlarm();
-  ensureOutcomesDailyAlarm();
+  installSubTracker();
 });
-ensureDailyMemoryAlarm();
-ensureOutcomesDailyAlarm();
+installSubTracker();
+
+/** Popup-side "Update now" → runs the sub-study pipeline for one sub.
+ *  Thin wrapper so the existing `memoryDistillSub` message type keeps
+ *  working without the popup needing to know about the rename. */
+async function handleMemoryStudySub({ sub }) {
+  try {
+    const profile = await studySub(sub);
+    return { ok: !!profile, profile };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
 
 // ===== Submit a Reddit post via API =====
 //

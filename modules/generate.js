@@ -2,7 +2,7 @@
 // LLM-driven content production: prompt assembly, generation handlers,
 // result parsing, and the persona suggester. Depends on:
 //   ai.js       — llmCall, pickProviderForTask, getDualAiStrategy
-//   memory.js   — sub profiles, episodic events, distillation triggers
+//   memory.js   — sub profiles (sub-driven; populated by sub-study.js)
 //   reddit.js   — hot posts, viral block, top comments, rules, promo regex
 //   premium.js  — quota + premium-feature gating
 
@@ -14,21 +14,55 @@ import {
 
 import {
   SUB_PROFILES_KEY,
-  EPISODIC_KEY,
   formatSubMemoryBlock,
   getSubProfile,
-  appendEpisodic,
-  maybeDistill,
-  fnv1aHash,
-  summarizeTopic,
-  extractIntent,
 } from "./memory.js";
+
+import {
+  fetchSubredditPosts,
+  fetchPost,
+  sampleCommentsByScore,
+} from "./reddit-api.js";
+
+import { compressThread } from "./thread-compress.js";
+
+// Parse the post id from a Reddit URL: /r/<sub>/comments/<id>/<slug>/...
+function extractPostIdFromUrl(url) {
+  const m = String(url || "").match(/\/comments\/([a-z0-9]+)/i);
+  return m ? m[1] : null;
+}
+
+/** Render a compressThread() result as a labeled prompt block. The block
+ *  is positioned in the prompt with priority over the popup-supplied topic
+ *  blob ("FRESH THREAD — overrides anything else") so the LLM uses this
+ *  canonical context rather than whatever content.js scraped earlier. */
+function formatLiveThreadBlock(compressed, postTitle) {
+  if (!compressed) return "";
+  const { postBody, parentChain, comments } = compressed;
+  const lines = ["=== FRESH THREAD (canonical — overrides earlier post context) ==="];
+  if (postTitle) lines.push(`POST: "${postTitle}"`);
+  if (postBody) lines.push("BODY:\n" + postBody);
+  if (parentChain && parentChain.length) {
+    lines.push("\nPARENT CHAIN (your reply targets the deepest item):");
+    parentChain.forEach((c) => {
+      lines.push(`  u/${c.author || "user"} (${c.score || 0}↑): ${c.body || ""}`);
+    });
+  }
+  if (comments && comments.length) {
+    lines.push("\nTHREAD COMMENTS:");
+    comments.forEach((c) => {
+      const indent = "  ".repeat(Math.min(4, c.depth || 0));
+      lines.push(`${indent}u/${c.author || "user"} (${c.score || 0}↑): ${c.body || ""}`);
+    });
+  }
+  lines.push("=== END FRESH THREAD ===");
+  return lines.join("\n");
+}
 
 import {
   looksLikePromotion,
   fetchHotPosts,
   formatHotPostsBlock,
-  fetchPostTopComments,
   handleGetSubredditRules,
 } from "./reddit.js";
 
@@ -91,8 +125,11 @@ export const ANTI_AI_RULES = [
   "- be opinionated, react emotionally, don't hedge",
 ].join("\n");
 
+// Gen-z slang register — only injected when persona.age <= 30. Older
+// personas keep a casual register (lowercase + fragments) without the
+// slang vocab. Picked via voiceBlockForPersona().
 export const DEFAULT_VOICE = [
-  "VOICE (default casual Reddit register):",
+  "VOICE (gen-z casual Reddit register):",
   "- Write like a gen z / young millennial redditor typing on their phone.",
   "- Use slang naturally where it fits: fr, ngl, lowkey, highkey, imo, bruh, deadass, tbh, lol, lmao, based, mid, W, L, vibe, bet, sus, ratio.",
   "- Lowercase by default. Capitalize only for emphasis.",
@@ -101,6 +138,39 @@ export const DEFAULT_VOICE = [
   "- Light swearing OK (hell, damn, wtf, bs) if the subreddit vibes with it.",
   "- Match the subreddit's culture.",
 ].join("\n");
+
+// Mid-age register (31-45): casual but without the heavy gen-z slang.
+export const CASUAL_VOICE = [
+  "VOICE (casual Reddit register):",
+  "- Conversational tone, lowercase fine.",
+  "- Sentence fragments OK. Contractions normal.",
+  "- No gen-z slang (skip fr/ngl/lowkey/etc).",
+  "- Match the subreddit's culture.",
+].join("\n");
+
+/** Pick the right voice register block based on persona.age. Older
+ *  personas don't need a slang dump — they already have voice rules in
+ *  their own description/quirks. ANTI_AI_RULES is applied universally
+ *  elsewhere, so this is just the OPTIONAL register layer.
+ *
+ *  Rules:
+ *    age max ≤ 30  → gen-z slang block (DEFAULT_VOICE)
+ *    31-45         → casual register, no slang (CASUAL_VOICE)
+ *    > 45 or no age → no register block at all (ANTI_AI_RULES only)
+ *
+ *  When a persona is picked, this CAN be suppressed entirely by passing
+ *  hasPersona=true — the persona's quirks describe the voice. Useful
+ *  when the persona is highly specific and we want it to dominate.
+ */
+export function voiceBlockForPersona(persona) {
+  const ageStr = persona?.age || "";
+  const nums = ageStr.match(/\d+/g) || [];
+  const maxAge = nums.length ? Math.max(...nums.map(Number)) : null;
+  if (maxAge === null) return "";   // no age → no register injection
+  if (maxAge <= 30) return DEFAULT_VOICE;
+  if (maxAge <= 45) return CASUAL_VOICE;
+  return ""; // mature voice — only ANTI_AI_RULES applies
+}
 
 // Legacy alias for callers that still import HUMAN_VOICE_RULES — composed
 // from the two new constants so behavior matches the old block. Will be
@@ -330,13 +400,16 @@ export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, vir
 
   const extras = toneBlock + personaBlock + reactionBlock + refineBlock + analysisBlock;
 
-  // Voice authority hierarchy: ANTI_AI_RULES is always on (universal
-  // infrastructure). DEFAULT_VOICE is added ONLY when no persona is
-  // picked — a picked persona's voice description (in personaBlock) is
-  // the voice authority and stacking generic slang on top fights it.
-  const voiceBlock = persona
-    ? ANTI_AI_RULES
-    : ANTI_AI_RULES + "\n\n" + DEFAULT_VOICE;
+  // Voice authority hierarchy:
+  //   ANTI_AI_RULES — always on (universal anti-AI floor)
+  //   Register block — selected by persona age (gen-z / casual / none)
+  // When a persona is picked, its quirks describe the voice mechanics,
+  // so the register block is suppressed entirely. When no persona, fall
+  // back to gen-z register (the historic default).
+  const register = persona ? voiceBlockForPersona(persona) : DEFAULT_VOICE;
+  const voiceBlock = register
+    ? ANTI_AI_RULES + "\n\n" + register
+    : ANTI_AI_RULES;
 
   if (mode === "fullpost") {
     const flairsMatch = topicNoAnalysis.match(/\[AVAILABLE FLAIRS\]:\s*(.+)/);
@@ -684,25 +757,56 @@ export async function handleGenerate({ subreddit, topic, mode, tone, personaId, 
       if (rulesRes.success) rules = rulesRes.rules;
     }
 
-    // Fetch hot posts as a viral-context block. Used by the prompt builders
-    // as a SEPARATE labeled block, never merged into the user's topic — that
-    // would conflate "what's hot on this sub for reference" with "the actual
-    // post I'm responding to" and the LLM ends up commenting on the wrong
-    // thing.
+    // Comment mode: pull the post + thread fresh from Reddit, compress it
+    // (>8000 chars triggers layered compression), and label the block so
+    // the LLM treats it as canonical. content.js's scrape gets stale fast
+    // for active threads — fresh fetch keeps replies relevant. Fail soft:
+    // if Reddit is down, the topic blob from content.js still gets the
+    // generation through.
+    let liveThreadBlock = "";
+    if (mode === "comment" && threadPost?.url) {
+      try {
+        const postId = extractPostIdFromUrl(threadPost.url);
+        const subKey = (subreddit || "").replace(/^r\//, "").toLowerCase();
+        if (postId && subKey) {
+          const { post, comments } = await fetchPost(subKey, postId);
+          const compressed = await compressThread({
+            postBody: post?.selftext || "",
+            parentChain: [],
+            comments: comments || [],
+          });
+          liveThreadBlock = formatLiveThreadBlock(compressed, post?.title || threadPost.title || "");
+        }
+      } catch (e) {
+        console.warn("[generate] live thread fetch failed:", e?.message || e);
+      }
+    }
+
+    // Hot posts as a viral-context block. Always include for posts; for
+    // comments, only include when the live thread is short enough that
+    // adding ~10 titles won't crowd out the actual conversation context.
     let viralBlock = "";
-    let hotPostsForEvent = [];
-    try {
-      const hotPosts = await fetchHotPosts(subreddit);
-      hotPostsForEvent = hotPosts || [];
-      viralBlock = formatHotPostsBlock(
-        (subreddit || "").replace(/^r\//, ""),
-        hotPosts
-      );
-    } catch (_) { /* no-op */ }
+    const includeViral = mode !== "comment" || liveThreadBlock.length < 1000;
+    if (includeViral) {
+      try {
+        const hotPosts = await fetchHotPosts(subreddit);
+        viralBlock = formatHotPostsBlock(
+          (subreddit || "").replace(/^r\//, ""),
+          hotPosts
+        );
+      } catch (_) { /* no-op */ }
+    }
 
     let prompt = flavor === "promote"
       ? buildPromotePrompt(subreddit, topic, mode, tone, persona, project, promoStyle, rules, viralBlock)
       : buildPrompt(subreddit, topic, mode, tone, persona, reaction, viralBlock);
+
+    // Prepend the live thread block so it sits above the prompt builder's
+    // own "Here's the post you're responding to" section — the FRESH
+    // THREAD label tells the LLM to prefer it over anything else.
+    if (liveThreadBlock) {
+      prompt = liveThreadBlock + "\n\n" + prompt;
+    }
 
     // P2: Prepend SUB MEMORY block when we have distilled patterns for
     // the sub. Thread memory (prior drafts) is NO LONGER injected — it's
@@ -773,39 +877,6 @@ export async function handleGenerate({ subreddit, topic, mode, tone, personaId, 
 
     // Increment generation counter
     await incrementGenerationCount();
-
-    // Persist an episodic memory event. P1 = storage only; P2 will read
-    // these to drive distillation. Non-fatal — generation already
-    // succeeded, so storage failure must not affect the user response.
-    try {
-      const firstResult = results && results[0];
-      const outputStr =
-        typeof firstResult === "string"
-          ? firstResult
-          : firstResult?.body || firstResult?.title || "";
-      const event = {
-        id: "ep_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
-        ts: Date.now(),
-        sub: (subreddit || "").replace(/^r\//, "").toLowerCase(),
-        mode,
-        intent: extractIntent(topic),
-        pageContextHash: fnv1aHash(String(topic || "")),
-        pageContextSummary: summarizeTopic(topic),
-        hotPostsTitles: hotPostsForEvent.slice(0, 5).map((p) => p.title),
-        output: outputStr.slice(0, 500),
-        tone: tone || "default",
-        personaId: personaId || null,
-        threadId: threadId || null,
-        posted: null,
-        userUpvotes: null,
-      };
-      await appendEpisodic(event);
-    } catch (e) {
-      console.warn("[memory] episodic write skipped:", e);
-    }
-
-    // Fire-and-forget distillation check — never blocks the response.
-    try { maybeDistill(subreddit); } catch (_) {}
 
     return { results, dualAi: usedDualAi, dualAiError, memoryInjected };
   } catch (err) {
@@ -897,38 +968,51 @@ export async function handleAiImprove({ text, subreddit }) {
 //                     voices) by bucketing source comments via PROMO_REGEX.
 // ============================================================
 
+// Buzzwords the suggester should NEVER use in persona descriptions —
+// they describe corporate-marketing voice, not the casual Reddit register
+// the user's brother Binay's anti-AI work targets. Validation strips any
+// persona whose description leaks one of these.
+const CORPORATE_DICTION = [
+  "charismatic", "passionate", "dynamic", "innovative", "visionary",
+  "thought leader", "thought-leader", "leverage", "synergy", "ecosystem",
+  "comprehensive", "robust", "game-changer", "game changer", "paradigm",
+  "savvy", "seasoned", "spearhead", "navigate", "unpack", "delve",
+  "streamline", "facilitate", "expertise", "passion for", "love for",
+  "deep dive", "elevate", "empower", "curate", "harness",
+];
+
+function descriptionLeaksCorporateDiction(desc) {
+  const s = String(desc || "").toLowerCase();
+  return CORPORATE_DICTION.some((w) => s.includes(w));
+}
+
 export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
   if (!(await pickProviderForTask("generate"))) {
     return { ok: false, error: "Add an AI provider first." };
   }
 
-  const [{ [SUB_PROFILES_KEY]: profiles = {} }, { [EPISODIC_KEY]: events = [] }, { hotPostsCache = {} }] =
-    await Promise.all([
-      chrome.storage.local.get(SUB_PROFILES_KEY),
-      chrome.storage.local.get(EPISODIC_KEY),
-      chrome.storage.local.get("hotPostsCache"),
-    ]);
+  const { [SUB_PROFILES_KEY]: profiles = {} } =
+    await chrome.storage.local.get(SUB_PROFILES_KEY);
 
-  // Pick top 5 subs by generation count — these are the user's actual
-  // communities, not every sub they've ever opened.
+  // Pick top 3 subs by most-recently-studied — fresh data wins. We mine
+  // raw comments from 2 of them; the rest just contribute fingerprint
+  // context to the prompt without extra network cost.
   const subs = Object.values(profiles)
-    .sort((a, b) => (b.generationCount || 0) - (a.generationCount || 0))
-    .slice(0, 5);
+    .sort((a, b) => (b.lastStudiedAt || 0) - (a.lastStudiedAt || 0))
+    .slice(0, 3);
 
   // No sub memory yet, BUT we might still be on a Reddit post — in
   // which case current-page comments alone are enough to suggest at
   // least one persona. So only hard-fail when we have nothing at all.
   const haveCurrentPost = !!(currentPost && Array.isArray(currentPost.comments) && currentPost.comments.length);
   if (subs.length === 0 && !haveCurrentPost) {
-    return { ok: false, error: "No sub memory yet, and not on a Reddit post. Open a Reddit thread or generate on a few subs first." };
+    return { ok: false, error: "No sub memory yet, and not on a Reddit post. Visit a Reddit sub or open a thread first." };
   }
 
-  // Mine real Reddit voices: for the top 2 subs by activity, fetch top
-  // comments from up to 3 hot posts each. Bounded to keep latency sane.
-  // Each comment is bucketed promo vs general via cheap regex; the LLM
-  // gets both buckets labeled so it can emit promote-kind personas
-  // grounded in actual promotional voices, and general-kind personas
-  // grounded in reply voices.
+  // Mine real Reddit voices via reddit-api.js. For each of the top 2
+  // subs by recency, fetch 2 hot posts and pull a diversity sample of
+  // their threads (HIGH/MIDDLE/LOW). Bucket by PROMO_REGEX so general
+  // vs promote personas come from comments that actually match each kind.
   const promoSamples   = [];
   const generalSamples = [];
 
@@ -939,24 +1023,32 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
 
   let mined = 0;
   for (const s of subs.slice(0, 2)) {
-    // Actively fetch — fetchHotPosts will re-pull from Reddit if the
-    // cache is stale OR missing the id/permalink fields. Without this
-    // explicit call the suggester used to silently no-op on old caches.
-    const fresh = await fetchHotPosts(s.sub);
-    const hot = (fresh || []).slice(0, 3);
-    for (const hp of hot) {
-      const id = hp.id || hp.permalink?.match(/\/comments\/([a-z0-9]+)/i)?.[1];
-      if (!id) continue;
-      const comments = await fetchPostTopComments(s.sub, id, 6);
-      if (!comments.length) continue;
-      mined += comments.length;
-      const promo = comments.filter((c) => looksLikePromotion(c.body));
-      const general = comments.filter((c) => !looksLikePromotion(c.body));
-      pushSample(promoSamples, s.sub, hp.title, promo);
-      pushSample(generalSamples, s.sub, hp.title, general);
+    let listings;
+    try {
+      listings = await fetchSubredditPosts(s.sub, { sort: "hot", limit: 2 });
+    } catch (e) {
+      console.warn("[suggest] fetchSubredditPosts failed for", s.sub, e?.message || e);
+      continue;
+    }
+    for (const listing of (listings || [])) {
+      let post, comments;
+      try {
+        ({ post, comments } = await fetchPost(s.sub, listing.postId));
+      } catch (e) {
+        console.warn("[suggest] fetchPost failed for", listing.postId, e?.message || e);
+        continue;
+      }
+      const sampled = sampleCommentsByScore(comments, { hi: 4, mid: 2, lo: 0 });
+      if (!sampled.length) continue;
+      mined += sampled.length;
+      const promo   = sampled.filter((c) => looksLikePromotion(c.body));
+      const general = sampled.filter((c) => !looksLikePromotion(c.body));
+      pushSample(promoSamples,   s.sub, post.title, promo);
+      pushSample(generalSamples, s.sub, post.title, general);
     }
   }
   console.log("[suggest] mined", mined, "real comments from", subs.slice(0, 2).map(s => s.sub).join(", "));
+
   if (haveCurrentPost) {
     const cur = currentPost.comments.slice(0, 8).map((c) => ({
       author: c.author || "?",
@@ -985,19 +1077,15 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
 
   const fingerprint = subs.map((s) => {
     const ws = s.writingStyle || {};
-    const works = (s.whatWorks || []).slice(0, 3).map((w) => w.pattern).filter(Boolean);
+    const works = [...(s.whatWorksForComments || []), ...(s.whatWorks || [])]
+      .slice(0, 3).map((w) => w.pattern).filter(Boolean);
     const openers = (s.openerPatterns || []).slice(0, 3);
-    const hot = (hotPostsCache[s.sub]?.posts || []).slice(0, 4).map((p) => `· ${p.title}`).join("\n");
-    const recentEvents = events.filter((e) => e.sub === s.sub).slice(-3);
-    const recentOutputs = recentEvents.map((e) => `· ${String(e.output || "").slice(0, 160)}`).join("\n");
     return [
-      `=== r/${s.sub} (${s.generationCount} gens) ===`,
+      `=== r/${s.sub} (studied ${s.studiedPostCount || 0} posts) ===`,
       ws.tone?.length ? `Tone: ${ws.tone.join(", ")}` : "",
       ws.voice ? `Voice: ${ws.voice}` : "",
       works.length ? `What works: ${works.join(" · ")}` : "",
       openers.length ? `Openers: ${openers.join(" · ")}` : "",
-      hot ? `Hot post titles:\n${hot}` : "",
-      recentOutputs ? `User's recent posts here:\n${recentOutputs}` : "",
     ].filter(Boolean).join("\n");
   }).join("\n\n");
 
@@ -1005,19 +1093,23 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
     if (buckets.length === 0) return `${label}\n(none found)`;
     const blocks = buckets.map((s) => {
       const lines = s.comments.map((c) =>
-        `  · u/${c.author} (${c.score}↑): ${c.body.replace(/\s+/g, " ").slice(0, 320)}`
+        `  · u/${c.author} (${c.score}↑): ${String(c.body || "").replace(/\s+/g, " ").slice(0, 320)}`
       ).join("\n");
       return `r/${s.sub} — "${(s.postTitle || "").slice(0, 100)}":\n${lines}`;
     }).join("\n\n");
     return `${label}\n${blocks}`;
   }
 
+  // Anti-AI / anti-corporate guardrails baked in. The personas drive the
+  // generator's voice, so their descriptions/quirks MUST themselves match
+  // the casual Reddit register the anti-AI block enforces downstream —
+  // otherwise the persona contradicts the rules and the LLM gets confused.
   const prompt = [
-    `You're analyzing a Reddit user's communities and real comments to suggest distinct "personas" they could adopt — split into two kinds:`,
+    `You analyse real Reddit comments and suggest distinct "personas" — character archetypes the user could adopt when replying or pitching. Two kinds:`,
     `  - kind: "general" → reply voices for replying to other comments`,
     `  - kind: "promote" → maker voices for pitching their own project`,
     ``,
-    `COMMUNITY SIGNATURES (distilled patterns):`,
+    `COMMUNITY SIGNATURES (from past study of these subs):`,
     fingerprint || "(none)",
     ``,
     fmtBucket("REAL PROMOTIONAL COMMENTS (people pitching their stuff — mine these for promote-kind archetypes):", promoCapped),
@@ -1025,42 +1117,58 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
     fmtBucket("REAL GENERAL COMMENTS (regular replies — mine these for general-kind archetypes):", generalCapped),
     ``,
     `TASK:`,
-    `- From the GENERAL comments: identify 2-3 distinct "kind": "general" personas (reply voices).`,
-    `- From the PROMOTIONAL comments: identify 1-2 distinct "kind": "promote" personas (maker voices). If the promotional bucket is empty, omit promote personas entirely — do NOT invent them.`,
-    `- Each persona must feel like an archetype you observed (not generic).`,
-    `- Span different angles — don't propose 4 versions of the same person.`,
+    `- From GENERAL comments: identify 2-3 distinct "kind": "general" personas.`,
+    `- From PROMOTIONAL comments: identify 1-2 distinct "kind": "promote" personas. If the promotional bucket is empty, omit promote personas — do NOT invent them.`,
+    `- Each persona must feel like an archetype you observed in the actual comments, not a generic LinkedIn character.`,
+    `- Span different angles — do not propose 4 versions of the same person.`,
     ``,
-    `For EACH persona, also produce a "styles" array of EXACTLY 4 stances they would use when replying, themed to that persona's voice.`,
-    `  - For "general" personas: the 4 stances cover different reply attitudes (e.g. agreement, humor, curiosity, pushback) but each MUST be themed to the persona's specific voice.`,
-    `  - For "promote" personas: the 4 stances are pitch angles. Each carries a "promo" field with one of: "subtle" | "story" | "direct" | "question".`,
+    `>>> VOICE PHILOSOPHY (NON-NEGOTIABLE) <<<`,
+    `Reddit comments are written by humans typing fast on their phone. The personas you describe drive an LLM that will later generate replies, so the persona itself must read the same way the persona would write.`,
+    ``,
+    `WRITE descriptions and quirks in CASUAL register:`,
+    `- Sound like a redditor describing another redditor in DMs.`,
+    `- Contractions everywhere ("doesn't", "they're"). Apostrophes intact.`,
+    `- Lowercase ok. Fragments ok. One short sentence beats two long ones.`,
+    `- Quirks must be VOICE MECHANICS the LLM can imitate at the keystroke level, not personality adjectives. E.g.:`,
+    `    GOOD quirks: "drops periods at end of sentences", "starts replies lowercase", "uses 'lol' sparingly", "writes in fragments", "says 'tbh' a lot", "double dashes instead of em dashes"`,
+    `    BAD quirks: "charismatic", "supportive", "passionate", "engaging", "warm" (these are vibes, not mechanics)`,
+    ``,
+    `BANNED in descriptions, quirks, and style directives — these are LinkedIn diction, not Reddit:`,
+    `  charismatic, passionate, dynamic, innovative, visionary, savvy, seasoned, thought leader, leverage, synergy, ecosystem, comprehensive, robust, game-changer, paradigm, spearhead, deep dive, elevate, empower, curate, harness, "passion for", "love for X"`,
+    `If you catch yourself reaching for any of these, REWRITE that sentence using concrete Reddit-flavored language (what they DO, not what they ARE).`,
+    ``,
+    `AGE matters: it routes the slang block downstream.`,
+    `  - "23" / "early 20s" / "gen-z" → ok to use casual slang in quirks (lol, fr, ngl, vibe, mid, slaps).`,
+    `  - "35" / "mid 30s" / "millennial" → NO gen-z slang in quirks; use casual but adult diction ("kinda", "honestly", "tbh", "ngl" is fine, "vibe"/"mid"/"slaps" is not).`,
+    `  - "55+" → no internet slang at all; just plain conversational.`,
+    `Set age as a number or compact phrase like "32" or "early 30s".`,
     ``,
     `Output a JSON array. Each item:`,
     `{`,
-    `  "name": string,             // STRICT MAX 15 chars, 1-2 words, memorable, no leading "The"`,
+    `  "name": string,        // STRICT MAX 15 chars, 1-2 words, no leading "The"`,
     `  "kind": "general" | "promote",`,
-    `  "description": string,      // one sentence`,
-    `  "age": string,`,
-    `  "interests": string,        // 3-5 comma-separated`,
-    `  "quirks": string,           // 1-2 writing tics`,
-    `  "fitsSubs": string[],       // which subs from above this fits`,
-    `  "styles": [                 // EXACTLY 4 items`,
+    `  "description": string, // ONE casual sentence describing the person. Reddit-register. No corporate diction.`,
+    `  "age": string,         // "27" or "early 30s" — drives slang routing`,
+    `  "interests": string,   // 3-5 comma-separated, concrete things they care about`,
+    `  "quirks": string,      // 1-3 VOICE MECHANICS the LLM can imitate (see GOOD quirks above)`,
+    `  "fitsSubs": string[],  // sub names from the signatures above`,
+    `  "styles": [            // EXACTLY 4`,
     `    { "name": string, "directive": string, "promo"?: "subtle"|"story"|"direct"|"question" },`,
     `    ...4 total...`,
     `  ]`,
     `}`,
-    `STRICT NAMING RULES — names are shown as small chips in a tight UI:`,
-    `- persona "name": STRICT MAX 15 characters. No leading "The". 1-2 words. Examples: "SaaS Savant", "Burnout Dev", "Hype Bro", "Skeptic Sara".`,
-    `- style "name": MAX 14 characters. 1-2 words. No leading "The". Examples: "Vibe agree", "Dry quip", "Hot take", "Hard pass", "Pitch direct".`,
-    `If your first draft of a name exceeds the cap, SHORTEN IT before emitting JSON — never emit a name over the cap.`,
     ``,
-    `STRICT DIRECTIVE RULE — this is the LLM's actual reply instruction, NOT a label:`,
-    `- style "directive": REQUIRED 1-2 sentences (10-30 words) describing exactly what the reply should do. Tell the LLM what to write, not what category it belongs to.`,
-    `- NEVER emit single-word directives ("curiosity", "agreement", "humor") — those are USELESS as instructions.`,
+    `STRICT NAMING RULES (chip-sized UI):`,
+    `- persona "name": MAX 15 chars, 1-2 words, no leading "The". Examples: "Tired Dev", "Pitch Bro", "Skeptic Sara", "Burnt Builder".`,
+    `- style "name": MAX 14 chars, 1-2 words. Examples: "Vibe agree", "Dry quip", "Hot take", "Hard pass", "Pitch direct".`,
+    `Shorten names that exceed the cap before emitting JSON.`,
+    ``,
+    `STRICT DIRECTIVE RULE — directives are the LLM's actual reply instruction, NOT a label:`,
+    `- "directive": 1-2 sentences (10-30 words) describing exactly what the reply should DO. Tell the LLM what to write, not what category it belongs to.`,
     `- Good: "Agree warmly, share your own related experience, end on a question that invites more."`,
     `- Good: "Pick at one weak claim with a dry quip — don't be mean, just unimpressed."`,
-    `- Good: "Engage like a curious dev — ask one specific clarifying question about their setup."`,
-    `- Bad: "agreement" / "humor" / "asks questions" / "skeptical" — too short, no behavior described.`,
-    `Set "promo" on EVERY style for "promote" personas. Omit "promo" entirely on "general" personas' styles.`,
+    `- Bad: "agreement", "humor", "skeptical" — too short, no behavior described.`,
+    `Set "promo" on EVERY style for "promote" personas. Omit "promo" on "general" personas' styles.`,
     ``,
     `OUTPUT ONLY the JSON array. No prose, no markdown fences.`,
   ].join("\n");
@@ -1087,6 +1195,10 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
   const PROMO_VALUES = new Set(["subtle", "story", "direct", "question"]);
   const personas = parsed
     .filter((p) => p && p.name)
+    // Hard-reject personas whose description leaks corporate diction —
+    // they'd contaminate the downstream prompt with the exact phrases
+    // the anti-AI block tries to suppress.
+    .filter((p) => !descriptionLeaksCorporateDiction(p.description))
     .map((p) => {
       const kind = p.kind === "promote" ? "promote" : "general";
       const styles = Array.isArray(p.styles)
@@ -1097,10 +1209,6 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
             };
             if (kind === "promote" && PROMO_VALUES.has(st?.promo)) base.promo = st.promo;
             return base;
-            // Reject single-word / too-short directives — those are useless
-            // as reply instructions (the LLM gets "curiosity" with no idea
-            // what to actually write). Requires ≥3 words so a real behavior
-            // sentence makes it through.
           }).filter((st) => st.name && st.directive && st.directive.trim().split(/\s+/).length >= 3)
         : [];
       return {
@@ -1114,6 +1222,9 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
         styles,
       };
     })
+    // Require ≥1 valid style — a persona with zero usable directives is
+    // dead weight in the UI.
+    .filter((p) => p.styles.length > 0)
     .slice(0, 6);
 
   return { ok: true, personas, promoFound: promoCapped.length > 0 };

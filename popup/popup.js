@@ -2102,12 +2102,18 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       card.addEventListener("click", () => {
-        // Click an idea → seed the topic textarea. We put the title in
-        // the textarea (the angle is descriptive only). User can edit
-        // before generating.
-        if (topicInput) {
-          topicInput.value = idea.title || "";
-          topicInput.focus();
+        // Click an idea → seed the visible user-intent textarea with
+        // BOTH the title and the angle. The title alone is too thin
+        // for the LLM to anchor a post around; the angle carries the
+        // actual hook (numbers, structure, what to mention). Joined
+        // with a blank line so it reads naturally and the LLM treats
+        // them as title + body intent.
+        if (userIntentInput) {
+          const title = (idea.title || "").trim();
+          const angle = (idea.angle || "").trim();
+          userIntentInput.value = angle ? `${title}\n\n${angle}` : title;
+          userIntentInput.focus();
+          userIntentInput.dispatchEvent(new Event("input", { bubbles: true }));
         }
       });
 
@@ -3786,6 +3792,13 @@ document.addEventListener("DOMContentLoaded", () => {
       actions.appendChild(activate);
     }
 
+    const edit = document.createElement("button");
+    edit.className = "row-btn edit";
+    edit.textContent = "Edit";
+    edit.title = "Change model / key / URL for this provider";
+    edit.addEventListener("click", () => openEditForm(id));
+    actions.appendChild(edit);
+
     const remove = document.createElement("button");
     remove.className = "row-btn remove";
     remove.textContent = "✕";
@@ -3799,6 +3812,31 @@ document.addEventListener("DOMContentLoaded", () => {
 
     row.appendChild(actions);
     return row;
+  }
+
+  /** Open the add/edit form pre-populated with an existing provider's
+   *  saved values. The key field stays empty with a placeholder telling
+   *  the user we'll keep their saved key if left blank. */
+  function openEditForm(id) {
+    const def = aiCatalog[id];
+    const entry = aiState.providers[id];
+    if (!def || !entry) return;
+    aiAddForm.style.display = "";
+    aiAddBtn.style.display = "none";
+    // Lock the provider dropdown to this provider — editing one provider
+    // shouldn't let the user accidentally save fields under another id.
+    aiAddProvider.value = id;
+    refreshAddFormForProvider(id);
+    aiAddProvider.disabled = true;
+    refreshSelect(aiAddProvider);
+    // Pre-fill model + url; leave key empty with a "keep existing" hint.
+    aiAddModel.value = entry.model || def.defaultModel || "";
+    if (def.needsUrl) aiAddUrl.value = entry.url || "";
+    aiAddKey.value = "";
+    aiAddKey.placeholder = entry.hasKey
+      ? `Saved key ${entry.keyTail || ""} — leave blank to keep`
+      : (def.keyHint || "API key");
+    setTimeout(() => aiAddModel.focus(), 0);
   }
 
   function refreshAddFormForProvider(id) {
@@ -3826,6 +3864,10 @@ document.addEventListener("DOMContentLoaded", () => {
   aiAddBtn?.addEventListener("click", () => {
     aiAddForm.style.display = "";
     aiAddBtn.style.display = "none";
+    // Coming from "Add new" — make sure the provider dropdown is editable
+    // (Edit mode locks it; Add mode unlocks it).
+    aiAddProvider.disabled = false;
+    refreshSelect(aiAddProvider);
     refreshAddFormForProvider(aiAddProvider.value);
     aiAddKey.value = "";
     aiAddUrl.value = "";
@@ -3835,6 +3877,8 @@ document.addEventListener("DOMContentLoaded", () => {
   aiAddCancel?.addEventListener("click", () => {
     aiAddForm.style.display = "none";
     aiAddBtn.style.display = "";
+    aiAddProvider.disabled = false;
+    refreshSelect(aiAddProvider);
   });
 
   aiAddProvider?.addEventListener("change", () => refreshAddFormForProvider(aiAddProvider.value));
@@ -3848,7 +3892,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (!def) return;
     if (def.needsUrl && !url) { showToast("URL required for custom provider"); return; }
-    if (!def.localOnly && !key) { showToast("API key required"); return; }
+    // In edit mode the provider already has a saved key; an empty input
+    // means "keep existing key" (backend treats key === "" as no-op).
+    const isEditing = aiAddProvider.disabled && aiState.providers[id];
+    const existingHasKey = isEditing && aiState.providers[id].hasKey;
+    if (!def.localOnly && !key && !existingHasKey) {
+      showToast("API key required");
+      return;
+    }
 
     aiAddSave.disabled = true;
     aiAddSave.textContent = "Saving…";
@@ -3856,9 +3907,11 @@ document.addEventListener("DOMContentLoaded", () => {
     aiAddSave.disabled = false;
     aiAddSave.textContent = "Save";
     if (res?.ok) {
-      showToast("Saved " + def.name);
+      showToast((isEditing ? "Updated " : "Saved ") + def.name);
       aiAddForm.style.display = "none";
       aiAddBtn.style.display = "";
+      aiAddProvider.disabled = false;
+      refreshSelect(aiAddProvider);
       await refreshAiSection();
     } else {
       showToast(res?.error || "Save failed");

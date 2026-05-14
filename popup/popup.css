@@ -1432,6 +1432,7 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 }
 .ai-saved-row .row-btn:hover { color: var(--accent); border-color: var(--accent); }
 .ai-saved-row .row-btn.activate { color: var(--accent); border-color: var(--accent); }
+.ai-saved-row .row-btn.edit:hover { color: var(--accent); border-color: var(--accent); }
 .ai-saved-row .row-btn.remove:hover { color: var(--red); border-color: var(--red); }
 
 /* Add-provider form */

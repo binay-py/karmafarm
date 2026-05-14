@@ -12,7 +12,7 @@ export const PROVIDERS = {
   groq:       { name: "Groq",       shape: "openai", url: "https://api.groq.com/openai/v1/chat/completions",  defaultModel: "llama-3.3-70b-versatile",                          models: ["llama-3.3-70b-versatile","llama-3.1-8b-instant","meta-llama/llama-4-scout-17b-16e-instruct","meta-llama/llama-4-maverick-17b-128e-instruct","qwen/qwen-3-32b"], keyHint: "gsk_...", keyUrl: "https://console.groq.com/keys" },
   openai:     { name: "OpenAI",     shape: "openai", url: "https://api.openai.com/v1/chat/completions",       defaultModel: "gpt-4o-mini",                                       models: ["gpt-4o","gpt-4o-mini","gpt-4-turbo","gpt-3.5-turbo"], keyHint: "sk-...", keyUrl: "https://platform.openai.com/api-keys" },
   together:   { name: "Together",   shape: "openai", url: "https://api.together.xyz/v1/chat/completions",     defaultModel: "meta-llama/Llama-3.3-70B-Instruct-Turbo",           models: ["meta-llama/Llama-3.3-70B-Instruct-Turbo","mistralai/Mixtral-8x7B-Instruct-v0.1","Qwen/Qwen2.5-72B-Instruct-Turbo"], keyHint: "Paste your Together API key", keyUrl: "https://api.together.xyz/settings/api-keys" },
-  openrouter: { name: "OpenRouter", shape: "openai", url: "https://openrouter.ai/api/v1/chat/completions",    defaultModel: "anthropic/claude-3.5-sonnet",                       models: ["anthropic/claude-3.5-sonnet","openai/gpt-4o","meta-llama/llama-3.3-70b-instruct","google/gemini-2.0-flash-exp:free"], keyHint: "sk-or-...", keyUrl: "https://openrouter.ai/keys" },
+  openrouter: { name: "OpenRouter", shape: "openai", url: "https://openrouter.ai/api/v1/chat/completions",    defaultModel: "openai/gpt-oss-20b:free",                           models: ["openai/gpt-oss-20b:free","meta-llama/llama-4-maverick:free","deepseek/deepseek-chat-v3:free","qwen/qwen3-235b:free","nvidia/nemotron-nano-12b-v2-vl:free","openrouter/auto"], keyHint: "sk-or-...", keyUrl: "https://openrouter.ai/keys" },
   ollama:     { name: "Ollama",     shape: "openai", url: "http://localhost:11434/v1/chat/completions",       defaultModel: "llama3.2",                                          models: [], keyHint: "Leave blank for local", localOnly: true },
   lmstudio:   { name: "LM Studio",  shape: "openai", url: "http://localhost:1234/v1/chat/completions",        defaultModel: "",                                                  models: [], keyHint: "Leave blank for local", localOnly: true },
   gemini:     { name: "Gemini",     shape: "gemini", url: "https://generativelanguage.googleapis.com/v1beta", defaultModel: "gemini-2.0-flash",                                  models: ["gemini-2.0-flash","gemini-2.0-flash-lite","gemini-1.5-pro","gemini-1.5-flash"], keyHint: "AIzaSy...", keyUrl: "https://aistudio.google.com/apikey" },
@@ -48,11 +48,15 @@ export async function setActiveProvider(id) {
 export async function saveProvider({ id, key, model, url }) {
   if (!PROVIDERS[id]) throw new Error("Unknown provider: " + id);
   const cfg = await getAiProviders();
+  const prior = cfg.providers[id] || {};
+  // Empty key on an existing entry = "keep existing key". This lets the
+  // edit form change model/url without re-entering the API key.
+  const resolvedKey = key !== undefined && key !== "" ? key : (prior.key || "");
   const entry = {
-    key: key || "",
+    key: resolvedKey,
     model: model || PROVIDERS[id].defaultModel || "",
     ...(id === "custom" && url ? { url } : {}),
-    addedAt: cfg.providers[id]?.addedAt || Date.now()
+    addedAt: prior.addedAt || Date.now()
   };
   const next = {
     ...cfg,
@@ -157,6 +161,21 @@ export async function callOpenAILike({ key, model, url, prompt }) {
       messages: [{ role: "user", content: prompt }],
       temperature: 0.9,
       max_tokens: 2048,
+      // Suppress chain-of-thought OUTPUT across providers. We can't
+      // forbid the model from reasoning (some OpenRouter endpoints reject
+      // `reasoning.enabled: false` with 400 — reasoning is mandatory on
+      // those models). What we CAN do is ask the model to reason
+      // internally but not return the trace, and keep effort low so the
+      // model doesn't burn its token budget on CoT before answering.
+      //
+      // - `reasoning.exclude: true`  → OpenRouter: emit content only, drop the CoT trace
+      // - `reasoning.effort: "low"`  → OpenRouter / OpenAI o-series: minimum CoT
+      // - `reasoning_effort: "low"`  → OpenAI direct (older field name)
+      // - `enable_thinking: false`   → Qwen / Alibaba (different field, ignored elsewhere)
+      // Unknown fields are silently ignored by providers that don't recognise them.
+      reasoning: { exclude: true, effort: "low" },
+      reasoning_effort: "low",
+      enable_thinking: false,
     }),
   });
   if (!res.ok) {
@@ -165,8 +184,28 @@ export async function callOpenAILike({ key, model, url, prompt }) {
     throw new Error(getStatusErrorMessage(res.status, fallback));
   }
   const data = await res.json();
-  const text = data?.choices?.[0]?.message?.content;
-  if (!text) throw new Error("Empty response from API. Try a different topic.");
+  const choice = data?.choices?.[0];
+  const text = choice?.message?.content;
+  // Reasoning models can stream their chain-of-thought into a separate
+  // `reasoning` field and only emit the final answer into `content` after
+  // CoT completes. If max_tokens cuts them off mid-CoT, content is null /
+  // empty AND finish_reason is "length". Surface that specifically so the
+  // user knows to pick a non-reasoning model (or up the token budget),
+  // instead of "Empty response from API" which masks the real cause.
+  if (!text) {
+    const finish = choice?.finish_reason || choice?.native_finish_reason || "";
+    const reasoning = choice?.message?.reasoning;
+    if (reasoning && finish === "length") {
+      throw new Error(
+        "Model exhausted token budget while reasoning and never produced an answer. " +
+        "This often happens with chain-of-thought models — pick a non-reasoning model in Settings."
+      );
+    }
+    if (reasoning) {
+      throw new Error("Model returned reasoning trace but no final answer. Try a different model.");
+    }
+    throw new Error("Empty response from API. Try a different topic or model.");
+  }
   return text;
 }
 

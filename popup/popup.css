@@ -675,6 +675,23 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   border-radius: 999px;
   letter-spacing: 0;
 }
+/* Right-aligned inline action link inside a field-label row, e.g. the
+   "quick generate persona" shortcut shown when a sub has zero personas. */
+.field-label-action {
+  margin-left: auto;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+.field-label-action:hover { text-decoration: underline; }
+.field-label-action:disabled { color: var(--text2); cursor: default; text-decoration: none; }
 
 /* ===== Composer — user-intent textarea + Generate button as one card ===== */
 .composer {
@@ -1702,6 +1719,7 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   padding: 0;
 }
 .link-btn-icon:hover { color: var(--accent); border-color: var(--accent); }
+.link-btn-icon:disabled { opacity: 0.4; cursor: default; color: var(--text2); border-color: var(--border); }
 .post-ideas-list {
   display: flex;
   flex-direction: column;

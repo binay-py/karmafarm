@@ -3,18 +3,15 @@
 // the user is on /r/<sub>/, and fires the sub-study pipeline if the
 // distilled profile for that sub is stale (>24h) or missing.
 //
-// Each sub gets at most one study pipeline running at a time (single-
-// flight gate via `studyingAt` timestamp in storage). Crashed/abandoned
-// studies are treated as expired after 5 min so the system can recover.
-//
-// This module exports installSubTracker() to be called once from
-// background.js boot — it wires the chrome.tabs listeners and the idle
-// check. The actual study pipeline lives in modules/sub-study.js.
+// In-flight gating: defers to op-lifecycle (kf_lastStudy keyed by sub).
+// If a study is already running for this sub, we skip the auto-trigger.
+// Stale-detection lives in op-lifecycle (orphan locks auto-clear after
+// STALE_RUNNING_MS), so we don't need a separate timeout here.
 
 import { studySub } from "./sub-study.js";
+import { isRunning, LAST_STUDY_KEY } from "./op-lifecycle.js";
 
 export const SUB_STALE_MS = 24 * 60 * 60 * 1000;       // 24 hours
-export const STUDY_LOCK_MS = 5 * 60 * 1000;             // 5 min single-flight
 const URL_DEBOUNCE_MS = 2000;
 
 const subUrlRe = /^https?:\/\/(www\.|old\.|new\.|sh\.)?reddit\.com\/r\/([^/?#]+)/i;
@@ -32,18 +29,17 @@ export function extractSubFromUrl(url) {
 }
 
 /** Should we (re-)study this sub? Returns true if profile is missing or
- *  stale. Also checks the single-flight lock so concurrent visits don't
- *  fire duplicate studies. */
+ *  stale. Honors the lifecycle module's in-flight check so concurrent
+ *  visits don't fire duplicate studies. */
 export async function shouldStudy(sub) {
   try {
+    // Lifecycle module is the source of truth for "is a study running".
+    if (await isRunning(LAST_STUDY_KEY, sub)) return false;
     const { subProfiles = {} } = await chrome.storage.local.get("subProfiles");
     const p = subProfiles[sub];
     if (!p) return true;
-    const now = Date.now();
-    // Honor an active study lock — don't start another one.
-    if (p.studyingAt && (now - p.studyingAt) < STUDY_LOCK_MS) return false;
     if (!p.lastStudiedAt) return true;
-    return (now - p.lastStudiedAt) > SUB_STALE_MS;
+    return (Date.now() - p.lastStudiedAt) > SUB_STALE_MS;
   } catch (_) {
     return false;
   }

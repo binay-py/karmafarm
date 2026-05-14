@@ -105,7 +105,6 @@ export function emptyProfile(sub) {
   return {
     sub,
     updatedAt: 0,
-    studyingAt: 0,
     lastStudiedAt: 0,
     studiedPostCount: 0,
     writingStyle: {

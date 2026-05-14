@@ -7,6 +7,14 @@ import {
   injectReply,
 } from "../modules/dom-inject.js";
 
+import {
+  consumeIfFresh as kfConsumeIfFresh,
+  clearAllStaleKeyed as kfClearAllStaleKeyed,
+  isRunning as kfIsRunning,
+  recordRunning as kfRecordRunning,
+  LAST_GEN_KEY, LAST_IDEAS_KEY, LAST_PERSONAS_KEY, LAST_STUDY_KEY,
+} from "../modules/op-lifecycle.js";
+
 document.addEventListener("DOMContentLoaded", () => {
   // ===== Reusable custom dropdown =====
   // Wraps a native <select> with a UI-matched trigger + menu. The native
@@ -1308,6 +1316,149 @@ document.addEventListener("DOMContentLoaded", () => {
   // (e.g. user navigated to a different Reddit page after closing popup).
   restoreState().catch(() => { /* swallow — first-run with no snapshot */ });
 
+  // ===== Cross-popup-lifetime persistence =====
+  //
+  // Two things can run longer than a popup's lifetime:
+  //   - generate (LLM call kicked off in background)
+  //   - sub-study (memory "Update now")
+  //
+  // Both used to lose their result if the user closed the popup mid-flight,
+  // since the popup's `await sendMessage` died with the popup. Background
+  // now writes lifecycle state to chrome.storage.session:
+  //   - kf_lastGen      → singleton { status, params, results?, viewedAt … }
+  //   - kf_lastStudy    → KEYED-by-sub { [sub]: { status, … } }
+  //   - kf_lastPostIdeas / kf_lastPersonas → singleton records
+  //
+  // On popup open we check kf_lastGen for a "done" result we haven't shown yet
+  // and render it. Storage onChanged also fires while the popup is open, so
+  // live results during a long gen also flow in.
+  // Persistent op-lifecycle plumbing lives in modules/op-lifecycle.js.
+  // Popup just supplies the per-op rendering callbacks; the module
+  // handles read-record, stale detection, mark-viewed, etc.
+  // (kfConsumeIfFresh + storage keys are imported at the top of this file.)
+
+  // Tell background "the popup is open right now" so it won't fire
+  // desktop notifications when results land. Port auto-disconnects when
+  // the popup closes — background flips _popupOpen back to false.
+  try { chrome.runtime.connect({ name: "kf_popup" }); } catch (_) { /* */ }
+
+  // Thin per-op consumers — each one only describes how to render the
+  // four lifecycle states. All read/check/stale/mark-viewed plumbing
+  // lives in op-lifecycle.js.
+
+  function consumeLastGen() {
+    return kfConsumeIfFresh(LAST_GEN_KEY, {
+      onRunning: () => {
+        if (loadingEl) {
+          loadingEl.style.display = "flex";
+          if (resultsEl) resultsEl.style.display = "none";
+          if (generateBtn) generateBtn.disabled = true;
+        }
+      },
+      onStaleRunning: () => {
+        if (loadingEl) loadingEl.style.display = "none";
+        if (generateBtn) generateBtn.disabled = false;
+        showError("Last generation didn't finish — click Generate to retry.");
+      },
+      onDone: (rec) => {
+        if (!Array.isArray(rec.results) || !rec.results.length) return;
+        if (loadingEl) loadingEl.style.display = "none";
+        if (generateBtn) {
+          generateBtn.disabled = false;
+          generateBtn.textContent = "Regenerate";
+        }
+        displayResults(rec.results);
+      },
+      onError: (rec) => {
+        if (loadingEl) loadingEl.style.display = "none";
+        if (generateBtn) generateBtn.disabled = false;
+        showError(rec.error || "Generation failed.");
+      },
+    });
+  }
+
+  function consumeLastPostIdeas() {
+    return kfConsumeIfFresh(LAST_IDEAS_KEY, {
+      // Sub-scoped: only act when the record is for the sub we're on.
+      onRunning: (rec) => {
+        const cur = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
+        if (cur && rec.params?.subreddit && rec.params.subreddit.toLowerCase() !== cur) return;
+        setPostIdeasFetching(true, "Finding ideas…");
+      },
+      onStaleRunning: () => {
+        setPostIdeasFetching(false);
+        showToast("Last idea fetch didn't finish — click again to retry.");
+      },
+      onDone: (rec) => {
+        const cur = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
+        if (cur && rec.params?.subreddit && rec.params.subreddit.toLowerCase() !== cur) return;
+        setPostIdeasFetching(false);
+        if (!Array.isArray(rec.ideas) || !rec.ideas.length) return;
+        renderPostIdeas(rec.ideas);
+      },
+      onError: (rec) => {
+        setPostIdeasFetching(false);
+        showToast(rec.error || "Idea fetch failed.");
+      },
+    });
+  }
+
+  function consumeLastPersonas() {
+    return kfConsumeIfFresh(LAST_PERSONAS_KEY, {
+      onRunning: () => {
+        const btn = document.getElementById("persona-quick-gen-btn");
+        if (btn) { btn.disabled = true; btn.textContent = "generating…"; }
+      },
+      onStaleRunning: () => {
+        const btn = document.getElementById("persona-quick-gen-btn");
+        if (btn) { btn.disabled = false; btn.textContent = "quick generate persona"; }
+        showToast("Last persona generation didn't finish — click to retry.");
+      },
+      onDone: (rec) => {
+        const btn = document.getElementById("persona-quick-gen-btn");
+        if (btn) { btn.disabled = false; btn.textContent = "quick generate persona"; }
+        if (Array.isArray(rec.personas) && rec.personas.length) {
+          // Server-side save already happened. Pick the first one (BEST
+          // tier per suggester ordering) and re-render the dropdown.
+          pickedPersonaId = rec.personas[0].id;
+          const subParam = rec.params?.subreddit;
+          showToast(`Generated ${rec.personas.length} persona${rec.personas.length === 1 ? "" : "s"}${subParam ? " for r/" + subParam : ""}`);
+          renderPersonaChips();
+        }
+      },
+      onError: (rec) => {
+        const btn = document.getElementById("persona-quick-gen-btn");
+        if (btn) { btn.disabled = false; btn.textContent = "quick generate persona"; }
+        showToast(rec.error || "Persona generation failed.");
+      },
+    });
+  }
+
+  consumeLastGen();
+  consumeLastPostIdeas();
+  consumeLastPersonas();
+  // Keyed-op sweep: clear any per-sub study records left behind by a
+  // crashed worker (browser closed mid-study, extension reloaded).
+  // The lifecycle module handles the threshold logic; we just kick it.
+  kfClearAllStaleKeyed(LAST_STUDY_KEY).catch(() => {});
+
+  // Live updates: when background flips kf_lastGen from "running" → "done"
+  // while the popup IS open, the listener fires and we render immediately.
+  // Same path for subProfiles changes so the sub-memory "Updating…"
+  // indicator clears the moment the study completes.
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (area !== "session" && area !== "local") return;
+    if (changes[LAST_GEN_KEY])       consumeLastGen();
+    if (changes[LAST_IDEAS_KEY])     consumeLastPostIdeas();
+    if (changes[LAST_PERSONAS_KEY])  consumeLastPersonas();
+    // kf_lastStudy + subProfiles both feed the sub-memory cards. Either
+    // change → re-render so Update now → Updating… → done transitions
+    // update without the user clicking refresh.
+    if (changes[LAST_STUDY_KEY] || changes.subProfiles) {
+      try { renderSubMemoryCards?.(); } catch (_) {}
+    }
+  });
+
   // ===== Improvement #3: Auto-read on popup open with non-Reddit state =====
   (async () => {
     try {
@@ -1771,6 +1922,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const countBadge = document.getElementById("persona-count-badge");
     if (countBadge) countBadge.textContent = String(all.length);
 
+    // "quick generate persona" — only surface when the user has zero
+    // personas for the CURRENT sub. As soon as one exists (or they
+    // expand "+ other personas"), the link disappears.
+    const quickGenBtn = document.getElementById("persona-quick-gen-btn");
+    if (quickGenBtn) {
+      quickGenBtn.style.display = (currentSub && primary.length === 0) ? "" : "none";
+    }
+
     if (pickedPersonaId && all.some((p) => p.id === pickedPersonaId)) {
       personaSelectEl.value = pickedPersonaId;
     } else {
@@ -1806,6 +1965,55 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("persona-show-others")?.addEventListener("click", () => {
     _showOtherPersonas = !_showOtherPersonas;
     renderPersonaChips();
+  });
+
+  // "quick generate persona" — one-click path from zero-personas state.
+  // Sends the personasQuickGenerate message which runs the suggester AND
+  // saves personas server-side; that way closing the popup mid-flight
+  // still results in saved personas. Popup auto-selects the first one
+  // when the kf_lastPersonas lifecycle record lands.
+  document.getElementById("persona-quick-gen-btn")?.addEventListener("click", async () => {
+    const btn = document.getElementById("persona-quick-gen-btn");
+    const sub = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
+    if (!sub) {
+      showToast("Open a subreddit first.");
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "generating…";
+    }
+    try {
+      const currentPost = lastPageData?.allComments?.length
+        ? {
+            sub: lastPageData.subreddit || sub,
+            title: lastPageData.postTitle || "",
+            comments: lastPageData.allComments.slice(0, 10),
+          }
+        : null;
+      const res = await chrome.runtime.sendMessage({
+        type: "personasQuickGenerate",
+        currentSub: sub,
+        currentPost,
+      });
+      // Save + auto-select happens inside the lifecycle consumer below
+      // (consumeLastPersonasIfFresh). If the popup is still open when
+      // this returns, that consumer fires off the storage.onChanged
+      // event the background just wrote. If the popup closed before the
+      // suggester finished, the consumer fires on next open.
+      if (!res?.ok) {
+        showToast(res?.error || "Couldn't generate personas.");
+      }
+    } catch (e) {
+      // Popup probably closed before sendMessage resolved — the lifecycle
+      // record will still be written background-side, so reopen will pick it up.
+      console.warn("[quick-persona] sendMessage threw:", e?.message || e);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "quick generate persona";
+      }
+    }
   });
 
   // Sync the project + promo-style pickers' visibility from the
@@ -2071,7 +2279,25 @@ document.addEventListener("DOMContentLoaded", () => {
         postIdeasList.innerHTML = "";
       }
       if (postIdeasRefreshBtn) postIdeasRefreshBtn.style.display = "none";
+      return;
     }
+    // Entering subreddit-landing mode — if the backend already cached
+    // ideas for this sub (from a prior fetch we may have closed during),
+    // render them now without an LLM call. Silent on miss.
+    autoRenderCachedPostIdeas();
+  }
+
+  async function autoRenderCachedPostIdeas() {
+    try {
+      const sub = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
+      if (!sub) return;
+      const { postIdeasCache = {} } = await chrome.storage.local.get("postIdeasCache");
+      const hit = postIdeasCache[sub];
+      const fresh = hit && hit.ts && (Date.now() - hit.ts) < 30 * 60 * 1000;
+      if (fresh && Array.isArray(hit.ideas) && hit.ideas.length) {
+        renderPostIdeas(hit.ideas);
+      }
+    } catch (_) { /* best effort */ }
   }
 
   function renderPostIdeas(ideas) {
@@ -2120,16 +2346,25 @@ document.addEventListener("DOMContentLoaded", () => {
     if (postIdeasRefreshBtn) postIdeasRefreshBtn.style.display = "";
   }
 
+  function setPostIdeasFetching(isFetching, label) {
+    if (postIdeasBtn) {
+      postIdeasBtn.disabled = isFetching;
+      postIdeasBtn.textContent = isFetching ? (label || "Finding ideas…") : "💡 Get post ideas";
+    }
+    if (postIdeasRefreshBtn) postIdeasRefreshBtn.disabled = isFetching;
+  }
+
   async function fetchPostIdeas({ force = false } = {}) {
     const sub = (subredditInput?.value || "").trim().replace(/^r\//, "");
     if (!sub) {
       showToast("No subreddit detected.");
       return;
     }
-    if (postIdeasBtn) {
-      postIdeasBtn.disabled = true;
-      postIdeasBtn.textContent = force ? "Refreshing…" : "Finding ideas…";
-    }
+    // Guard against duplicate clicks while a fetch is still in flight —
+    // the LLM call is expensive and re-firing it on top of itself wastes
+    // tokens. The button's disabled flag IS the in-flight signal.
+    if (postIdeasBtn?.disabled) return;
+    setPostIdeasFetching(true, force ? "Refreshing…" : "Finding ideas…");
     try {
       const res = await chrome.runtime.sendMessage({
         type: "postIdeas",
@@ -2144,10 +2379,7 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (e) {
       showToast("Idea fetch failed: " + (e?.message || e));
     } finally {
-      if (postIdeasBtn) {
-        postIdeasBtn.disabled = false;
-        postIdeasBtn.textContent = "💡 Get post ideas";
-      }
+      setPostIdeasFetching(false);
     }
   }
 
@@ -3159,12 +3391,22 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     emptyEl.style.display = "none";
+
+    // Pre-compute which subs are currently studying. Async in batch so
+    // each card render stays sync. isRunning honors the lifecycle
+    // module's stale-detection — orphan locks from crashed studies
+    // resolve to false here.
+    const studyingSet = new Set();
+    await Promise.all(subs.map(async (sub) => {
+      if (await kfIsRunning(LAST_STUDY_KEY, sub)) studyingSet.add(sub);
+    }));
+
     for (const sub of subs) {
-      listEl.appendChild(buildSubMemoryCard(sub, profiles[sub]));
+      listEl.appendChild(buildSubMemoryCard(sub, profiles[sub], studyingSet.has(sub)));
     }
   }
 
-  function buildSubMemoryCard(sub, profile) {
+  function buildSubMemoryCard(sub, profile, studying = false) {
     const card = document.createElement("div");
     card.className = "sub-memory-card";
     card.dataset.sub = sub;
@@ -3187,10 +3429,26 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const updateBtn = document.createElement("button");
     updateBtn.className = "sm-btn";
-    updateBtn.textContent = "Update now";
-    updateBtn.addEventListener("click", async () => {
-      updateBtn.disabled = true;
+    // In-flight state comes from the op-lifecycle module (kf_lastStudy
+    // keyed by sub). The renderer computed `studying` for us via
+    // isRunning(), which already honors stale-detection — so orphan
+    // locks from crashed studies are reported as not-running here.
+    if (studying) {
       updateBtn.textContent = "Updating…";
+      updateBtn.disabled = true;
+    } else {
+      updateBtn.textContent = "Update now";
+    }
+    updateBtn.addEventListener("click", async () => {
+      if (studying) return;
+      // Pre-record the running state via the lifecycle module BEFORE
+      // dispatching the message. This guarantees the storage record
+      // exists by the time any storage.onChanged / renderSubMemoryCards
+      // re-render runs — so the rebuilt card sees `studying: true` and
+      // shows "Updating…" without flicker. Background's withLifecycle
+      // then overwrites this same record with completedAt + payload on
+      // done. Single source of truth, one write path.
+      kfRecordRunning(LAST_STUDY_KEY, { sub }, sub).catch(() => {});
       try {
         const res = await chrome.runtime.sendMessage({
           type: "memoryDistillSub",
@@ -3200,10 +3458,13 @@ document.addEventListener("DOMContentLoaded", () => {
         if (res?.ok) showToast("Memory updated for r/" + sub);
         else showToast(res?.error || "Distillation failed");
       } catch (e) {
+        // Popup may have been closed mid-await; studySub continues in
+        // the background. The lifecycle record carries the state, so
+        // popup reopen re-renders correctly via the storage listener.
         showToast("Distillation failed: " + (e?.message || e));
       }
-      renderSubMemoryCards();
-      refreshMemoryIndicator();
+      // No manual re-render needed — the storage.onChanged listener
+      // fires the moment background writes the done/error record.
     });
     head.appendChild(updateBtn);
 

@@ -36,6 +36,10 @@ import {
 
 import { studySub } from "./modules/sub-study.js";
 import { installSubTracker } from "./modules/sub-tracker.js";
+import {
+  withLifecycle,
+  LAST_GEN_KEY, LAST_IDEAS_KEY, LAST_STUDY_KEY, LAST_PERSONAS_KEY,
+} from "./modules/op-lifecycle.js";
 
 import {
   // Rules handler registered in MESSAGE_HANDLERS. The other reddit
@@ -62,9 +66,123 @@ import {
 //  parseResults, premium quota helpers — all live in modules/generate.js
 //  and modules/premium.js.)
 
+// ===== Popup-presence detector =====
+//
+// Popup connects on open, disconnects on close. We use this to decide
+// whether long-op completion should fire a desktop notification (popup
+// closed) or stay silent (popup open — UI already updates live).
+let _popupOpen = false;
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "kf_popup") return;
+  _popupOpen = true;
+  port.onDisconnect.addListener(() => { _popupOpen = false; });
+});
+
+/** Show a desktop notification, but only when the popup is closed.
+ *  Skipped silently if `notifications` permission isn't granted or the
+ *  API throws. Notifications never block the caller. */
+function notifyIfPopupClosed({ id, title, message }) {
+  if (_popupOpen) return;
+  if (!chrome.notifications?.create) return;
+  try {
+    chrome.notifications.create(id || ("kf_" + Date.now()), {
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("assets/icons/icon128.png"),
+      title: title || "KarmaFarm",
+      message: message || "",
+      priority: 0,
+    }, () => { /* swallow runtime.lastError */ });
+  } catch (_) { /* */ }
+}
+
+// ===== Long-op lifecycle wrappers =====
+//
+// withLifecycle + storage keys live in modules/op-lifecycle.js. Here we
+// just describe each long op (params/payload extractors + notification
+// formatters) and wire the wrapped handlers into the message dispatcher.
+
+const subLabel = (p) => p?.subreddit ? `r/${String(p.subreddit).replace(/^r\//, "")}` : "Reddit";
+
+const handleGenerateWithLifecycle = withLifecycle(handleGenerate, {
+  storageKey: LAST_GEN_KEY,
+  paramsFrom: (msg) => ({
+    subreddit: msg?.subreddit || "",
+    mode:      msg?.mode || "",
+    personaId: msg?.personaId || "",
+  }),
+  payloadFrom: (res) => ({ results: res?.results || [] }),
+  notifyDone: (res, p) => res.results?.length
+    ? { title: "Reply ready", message: `Generated ${res.results.length} option${res.results.length === 1 ? "" : "s"} for ${subLabel(p)} — open the popup.` }
+    : null,
+  notifyError: (res, p) => ({ title: "Generate failed", message: `${subLabel(p)}: ${String(res.error).slice(0, 120)}` }),
+}, notifyIfPopupClosed);
+
+const handlePostIdeasWithLifecycle = withLifecycle(handlePostIdeas, {
+  storageKey: LAST_IDEAS_KEY,
+  paramsFrom: (msg) => ({ subreddit: msg?.subreddit || "" }),
+  payloadFrom: (res) => ({ ideas: res?.ideas || [] }),
+  notifyDone: (res, p) => res?.ideas?.length
+    ? { title: "Post ideas ready", message: `${res.ideas.length} ideas for ${subLabel(p)} — open the popup.` }
+    : null,
+  notifyError: (res, p) => ({ title: "Idea fetch failed", message: `${subLabel(p)}: ${String(res.error).slice(0, 120)}` }),
+}, notifyIfPopupClosed);
+
+const handleMemoryStudySubWithLifecycle = withLifecycle(handleMemoryStudySub, {
+  storageKey: LAST_STUDY_KEY,
+  // Keyed by sub — multiple subs can have independent in-flight study
+  // records (one per sub) without overwriting each other.
+  keyFrom:    (msg) => (msg?.sub || "").replace(/^r\//, "").toLowerCase(),
+  paramsFrom: (msg) => ({ sub: (msg?.sub || "").replace(/^r\//, "").toLowerCase() }),
+  notifyDone: (res, p) => ({ title: "Memory updated", message: `r/${p.sub} studied — open the popup to see the patterns.` }),
+  notifyError: (res, p) => ({ title: "Memory update failed", message: `r/${p.sub}: ${String(res?.error || "").slice(0, 120)}` }),
+}, notifyIfPopupClosed);
+
+// Quick-generate persona — combines the suggester call with a server-side
+// save into chrome.storage.local.personas so popup-close mid-flight doesn't
+// lose the work. Popup just reads kf_lastPersonas on open + renders.
+async function handlePersonasQuickGenerate(msg) {
+  const sub = String(msg?.currentSub || "").replace(/^r\//, "").toLowerCase();
+  if (!sub) return { ok: false, error: "No subreddit." };
+
+  const res = await handlePersonasSuggestFromMemory({
+    currentSub: sub,
+    currentPost: msg?.currentPost || null,
+  });
+  if (!res?.ok || !Array.isArray(res.personas) || res.personas.length === 0) {
+    return { ok: false, error: res?.error || "Suggester returned no personas." };
+  }
+
+  const { personas: existing = [] } = await chrome.storage.local.get("personas");
+  const minted = res.personas.map((p) => ({
+    id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
+    name: p.name,
+    description: p.description,
+    age: p.age,
+    interests: p.interests,
+    quirks: p.quirks,
+    voice: p.voice || "",
+    sub: p.sub || sub,
+    tier: p.tier || "",
+    styles: Array.isArray(p.styles) ? p.styles : [],
+  }));
+  await chrome.storage.local.set({ personas: [...existing, ...minted] });
+
+  return { ok: true, personas: minted, sub };
+}
+
+const handlePersonasQuickGenerateWithLifecycle = withLifecycle(handlePersonasQuickGenerate, {
+  storageKey: LAST_PERSONAS_KEY,
+  paramsFrom: (msg) => ({ subreddit: msg?.currentSub || "" }),
+  payloadFrom: (res) => ({ personas: res?.personas || [] }),
+  notifyDone: (res, p) => res?.personas?.length
+    ? { title: "Personas ready", message: `Saved ${res.personas.length} for ${subLabel(p)} — open the popup.` }
+    : null,
+  notifyError: (res, p) => ({ title: "Persona generation failed", message: `${subLabel(p)}: ${String(res?.error || "").slice(0, 120)}` }),
+}, notifyIfPopupClosed);
+
 // ===== Message Dispatcher (Step 1) =====
 const MESSAGE_HANDLERS = {
-  generate: handleGenerate,
+  generate: handleGenerateWithLifecycle,
   getPremiumStatus: handleGetPremiumStatus,
   validateLicense: handleValidateLicense,
   getSubredditRules: handleGetSubredditRules,
@@ -79,7 +197,7 @@ const MESSAGE_HANDLERS = {
   memorySetPrefs: handleMemorySetPrefs,
   memoryGetSubProfile: handleMemoryGetSubProfile,
   memoryListSubProfiles: handleMemoryListSubProfiles,
-  memoryDistillSub: handleMemoryStudySub,
+  memoryDistillSub: handleMemoryStudySubWithLifecycle,
   memoryUpdateProfileItem: handleMemoryUpdateProfileItem,
   memoryClearSub: handleMemoryClearSub,
   memoryResetAll: handleMemoryResetAll,
@@ -91,7 +209,8 @@ const MESSAGE_HANDLERS = {
   aiGetCatalog: handleAiGetCatalog,
   projectImportFromUrl: handleProjectImportFromUrl,
   personasSuggestFromMemory: handlePersonasSuggestFromMemory,
-  postIdeas: handlePostIdeas,
+  postIdeas: handlePostIdeasWithLifecycle,
+  personasQuickGenerate: handlePersonasQuickGenerateWithLifecycle,
 };
 
 

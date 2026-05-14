@@ -13,8 +13,10 @@
 //   5. llmCall → parse JSON → merge with existing profile
 //   6. save subProfiles[sub] with lastStudiedAt timestamp
 //
-// Concurrency: lock subProfiles[sub].studyingAt to prevent two studies
-// of the same sub firing in parallel. Cleared on success or 5-min expiry.
+// Concurrency / in-flight state lives in modules/op-lifecycle.js
+// (kf_lastStudy keyed by sub). Domain code here has no separate lock —
+// the lifecycle wrapper around this handler is the single source of
+// truth for "is this study running?" and "did it die mid-flight?".
 
 import { fetchSubredditPosts, fetchPost, sampleCommentsByScore, fetchSubredditRules } from "./reddit-api.js";
 import { compressThread, stripMarkdown, COMPRESS_THRESHOLD_CHARS } from "./thread-compress.js";
@@ -26,18 +28,15 @@ const POSTS_TO_STUDY = 10;
 const COMMENT_BODY_CAP = 240;  // per-comment char cap in the study prompt
 
 /** Run a sub-study: fetch posts + comments → distill via LLM → save profile.
- *  Returns the merged profile, or null on failure. Honors single-flight
- *  lock to prevent concurrent studies of the same sub. */
+ *  Returns `{ ok, error?, profile? }`. In-flight tracking is handled by
+ *  the lifecycle wrapper that calls this — see background.js. */
 export async function studySub(sub) {
   const key = (sub || "").replace(/^r\//, "").toLowerCase();
   if (!key) return { ok: false, error: "no sub key" };
   console.log("[sub-study] start", key);
 
-  // Acquire single-flight lock.
   const { subProfiles = {} } = await chrome.storage.local.get(SUB_PROFILES_KEY);
   const prior = subProfiles[key] || emptyProfile(key);
-  subProfiles[key] = { ...prior, studyingAt: Date.now() };
-  await chrome.storage.local.set({ [SUB_PROFILES_KEY]: subProfiles });
 
   try {
     // Step 1: fetch hot post listings.
@@ -47,11 +46,9 @@ export async function studySub(sub) {
       console.log("[sub-study] fetched", listings?.length || 0, "post listings for r/" + key);
     } catch (e) {
       console.warn("[sub-study] fetchSubredditPosts failed:", e?.message || e);
-      await releaseLock(key, prior);
       return { ok: false, error: "Reddit fetch failed: " + (e?.message || e), profile: prior };
     }
     if (!listings || listings.length === 0) {
-      await releaseLock(key, prior);
       return { ok: false, error: "Reddit returned 0 posts for r/" + key, profile: prior };
     }
 
@@ -73,7 +70,6 @@ export async function studySub(sub) {
     console.log("[sub-study] studied", studied.length, "posts (of", listings.length, ")");
 
     if (studied.length === 0) {
-      await releaseLock(key, prior);
       return { ok: false, error: "All post fetches failed for r/" + key, profile: prior };
     }
 
@@ -90,7 +86,6 @@ export async function studySub(sub) {
     // to say "this sub doesn't have enough signal" than to ship a
     // profile of LLM-invented patterns.
     if (meaningful.length < 3) {
-      await releaseLock(key, prior);
       return {
         ok: false,
         error: `r/${key} is too thin to study — only ${meaningful.length} post(s) had body or comments. Visit again when the sub has more activity, or this profile will be fabricated noise.`,
@@ -106,7 +101,6 @@ export async function studySub(sub) {
       console.log("[sub-study] llmCall succeeded,", String(raw).length, "chars");
     } catch (e) {
       console.warn("[sub-study] llmCall failed:", e?.message);
-      await releaseLock(key, prior);
       return { ok: false, error: "LLM call failed: " + (e?.message || e), profile: prior };
     }
 
@@ -114,13 +108,11 @@ export async function studySub(sub) {
     const parsed = parseDistillationJson(raw);
     if (!parsed) {
       console.warn("[sub-study] could not parse LLM response");
-      await releaseLock(key, prior);
       return { ok: false, error: "Couldn't parse LLM response as JSON", profile: prior };
     }
 
     const merged = mergeProfiles(prior, parsed, key);
     merged.lastStudiedAt = Date.now();
-    merged.studyingAt = 0;
     merged.studiedPostCount = (prior.studiedPostCount || 0) + meaningful.length;
 
     const after = await chrome.storage.local.get(SUB_PROFILES_KEY);
@@ -131,17 +123,8 @@ export async function studySub(sub) {
     return { ok: true, profile: merged };
   } catch (e) {
     console.warn("[sub-study] crashed:", e);
-    await releaseLock(key, prior);
     return { ok: false, error: String(e?.message || e) };
   }
-}
-
-async function releaseLock(key, prior) {
-  try {
-    const { [SUB_PROFILES_KEY]: profiles = {} } = await chrome.storage.local.get(SUB_PROFILES_KEY);
-    profiles[key] = { ...(profiles[key] || prior), studyingAt: 0 };
-    await chrome.storage.local.set({ [SUB_PROFILES_KEY]: profiles });
-  } catch (_) {}
 }
 
 // ===== Prompt builder =====

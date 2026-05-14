@@ -1195,6 +1195,9 @@ document.addEventListener("DOMContentLoaded", () => {
   // the stance chip the user clicks carries the promo style on it.
   // These vars are written when a style chip fires doGenerate so the
   // existing handleGenerate plumbing keeps working unchanged.
+  // Flavor is now driven by the "Promote my thing" checkbox — independent
+  // of which persona is picked. Any voice can promote when the box is
+  // checked; the persona's `voice` field still owns register/slang/casing.
   let currentFlavor = "context";
   let currentPromoStyle = "subtle";
   let activeProject = null;       // resolved at generate time from inline picker or activeProjectId
@@ -1644,18 +1647,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Filter by current sub by default. The "+ other personas" button
     // expands to show personas from other subs as a second group.
+    // Personas no longer have a `kind` — they're all voices. Whether to
+    // promote is a separate toggle (see the "Promote my thing" checkbox).
     const subMatches  = currentSub ? personas.filter((p) => String(p.sub || "").toLowerCase() === currentSub) : [];
     const otherSubs   = personas.filter((p) => !currentSub || String(p.sub || "").toLowerCase() !== currentSub);
 
-    // Order within each group: promote-kind first, then general.
-    const orderKind = (list) => {
-      const promote = list.filter((p) => p.kind === "promote");
-      const general = list.filter((p) => p.kind !== "promote");
-      return [...promote, ...general];
-    };
-
-    const primary  = orderKind(subMatches);
-    const expanded = _showOtherPersonas ? orderKind(otherSubs) : [];
+    const primary  = subMatches;
+    const expanded = _showOtherPersonas ? otherSubs : [];
     const all = [...primary, ...expanded];
 
     // Auto-pick the first sub-matched persona on first render.
@@ -1671,8 +1669,7 @@ document.addEventListener("DOMContentLoaded", () => {
       for (const p of primary) {
         const opt = document.createElement("option");
         opt.value = p.id;
-        opt.textContent = (p.kind === "promote" ? "🎯 " : "") + p.name;
-        if (p.kind === "promote") opt.setAttribute("data-kf-kind", "promote");
+        opt.textContent = p.name;
         grp.appendChild(opt);
       }
       personaSelectEl.appendChild(grp);
@@ -1684,8 +1681,7 @@ document.addEventListener("DOMContentLoaded", () => {
       for (const p of expanded) {
         const opt = document.createElement("option");
         opt.value = p.id;
-        opt.textContent = (p.kind === "promote" ? "🎯 " : "") + p.name + " · r/" + p.sub;
-        if (p.kind === "promote") opt.setAttribute("data-kf-kind", "promote");
+        opt.textContent = p.name + " · r/" + p.sub;
         grp.appendChild(opt);
       }
       personaSelectEl.appendChild(grp);
@@ -1754,39 +1750,48 @@ document.addEventListener("DOMContentLoaded", () => {
     renderPersonaChips();
   });
 
-  // Promote-kind persona picked → show project picker, populate it
-  // with saved projects, default to active-in-Settings. Hide otherwise.
+  // Sync the project + promo-style pickers' visibility from the
+  // "Promote my thing" checkbox state. Persona's no longer have a kind —
+  // pitching is driven by the checkbox, not by which persona is picked.
+  // Also populates the project list each time the toggle goes on so
+  // newly-added projects from Settings show up immediately.
   async function syncProjectPickerVisibility() {
-    if (!personaProjectRow || !personaProjectPicker) return;
-    const { personas = [] } = await chrome.storage.local.get("personas");
-    const picked = pickedPersonaId ? personas.find((p) => p.id === pickedPersonaId) : null;
-    const isPromote = picked && picked.kind === "promote";
-    if (!isPromote) {
-      personaProjectRow.style.display = "none";
-      return;
-    }
+    const promoteOptions = document.getElementById("promote-options");
+    if (!promoteOptions) return;
+    const promoting = currentFlavor === "promote";
+    promoteOptions.style.display = promoting ? "" : "none";
+    if (!promoting) return;
+
     const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get(["projects", "activeProjectId"]);
     const ids = Object.keys(projects).sort((a, b) =>
       (projects[b].updatedAt || 0) - (projects[a].updatedAt || 0)
     );
-    personaProjectPicker.innerHTML = "";
-    if (ids.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "No projects — add one in Settings →";
-      personaProjectPicker.appendChild(opt);
-    } else {
-      ids.forEach((id) => {
+    if (personaProjectPicker) {
+      personaProjectPicker.innerHTML = "";
+      if (ids.length === 0) {
         const opt = document.createElement("option");
-        opt.value = id;
-        opt.textContent = projects[id].name || projects[id].pitch || "(unnamed)";
+        opt.value = "";
+        opt.textContent = "No projects — add one in Settings →";
         personaProjectPicker.appendChild(opt);
-      });
+      } else {
+        ids.forEach((id) => {
+          const opt = document.createElement("option");
+          opt.value = id;
+          opt.textContent = projects[id].name || projects[id].pitch || "(unnamed)";
+          personaProjectPicker.appendChild(opt);
+        });
+      }
+      personaProjectPicker.value = personaProjectOverride
+        || (activeProjectId && projects[activeProjectId] ? activeProjectId : (ids[0] || ""));
+      refreshSelect(personaProjectPicker);
     }
-    personaProjectPicker.value = personaProjectOverride
-      || (activeProjectId && projects[activeProjectId] ? activeProjectId : (ids[0] || ""));
-    refreshSelect(personaProjectPicker);
-    personaProjectRow.style.display = "";
+
+    // Sync the promo-style select to the currently-cached style.
+    const promoStyleSel = document.getElementById("promo-style-select");
+    if (promoStyleSel && promoStyleSel.value !== currentPromoStyle) {
+      promoStyleSel.value = currentPromoStyle;
+      refreshSelect(promoStyleSel);
+    }
   }
 
   personaProjectPicker?.addEventListener("change", () => {
@@ -1853,7 +1858,9 @@ document.addEventListener("DOMContentLoaded", () => {
   // explicitly hits Generate when they're ready. Earlier this handler
   // fired doGenerate() on change which surprised the user (touched the
   // dropdown → cooking started).
-  personaStyleSelectEl?.addEventListener("change", async () => {
+  // Stance/mood select — pure voice steer. No flavor logic here anymore
+  // (the "Promote my thing" checkbox owns flavor independently of stance).
+  personaStyleSelectEl?.addEventListener("change", () => {
     const rawValue = personaStyleSelectEl.value;
     if (rawValue === "" || rawValue == null) return;
     const idx = Number(rawValue);
@@ -1862,33 +1869,50 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!s) return;
     selectedReaction = s.directive || "";
     if (personaStyleDescEl) personaStyleDescEl.textContent = s.directive || "";
+  });
 
-    // Resolve persona again — we need its kind for the promote branch.
-    const { personas = [] } = await chrome.storage.local.get("personas");
-    const persona = personas.find((p) => p.id === pickedPersonaId);
+  // "Promote my thing" checkbox — toggles flavor. When ON, resolve the
+  // active project from the inline picker (or activeProjectId fallback)
+  // and fetch rules for the soft-block check at generate time.
+  const promoteCheckbox = document.getElementById("promote-checkbox");
+  const promoStyleSelect = document.getElementById("promo-style-select");
+  if (promoStyleSelect) enhanceSelect(promoStyleSelect);
 
-    if (persona?.kind === "promote") {
+  async function resolveActiveProjectFromPicker() {
+    const resolvedProjectId = personaProjectOverride
+      || (await chrome.storage.local.get("activeProjectId")).activeProjectId
+      || "";
+    const { projects = {} } = await chrome.storage.local.get("projects");
+    if (!resolvedProjectId || !projects[resolvedProjectId]) {
+      showToast("Add a project in Settings before promoting");
+      return null;
+    }
+    return projects[resolvedProjectId];
+  }
+
+  promoteCheckbox?.addEventListener("change", async () => {
+    if (promoteCheckbox.checked) {
       currentFlavor = "promote";
-      currentPromoStyle = (s.promo === "story" || s.promo === "direct" || s.promo === "question")
-        ? s.promo
-        : "subtle";
-      const resolvedProjectId = personaProjectOverride
-        || (await chrome.storage.local.get("activeProjectId")).activeProjectId
-        || "";
-      const { projects = {} } = await chrome.storage.local.get("projects");
-      if (!resolvedProjectId || !projects[resolvedProjectId]) {
-        showToast("Set up a Project in Settings to use a promote persona");
+      activeProject = await resolveActiveProjectFromPicker();
+      if (!activeProject) {
+        // Couldn't resolve — undo the toggle to keep state honest.
+        promoteCheckbox.checked = false;
+        currentFlavor = "context";
         return;
       }
-      activeProject = projects[resolvedProjectId];
       await refreshRulesIfNeeded();
     } else {
       currentFlavor = "context";
-      currentPromoStyle = "subtle";
       activeProject = null;
     }
-    // Stance is stored, project/flavor resolved — but generation waits
-    // for the Generate button. No doGenerate() here.
+    await syncProjectPickerVisibility();
+  });
+
+  promoStyleSelect?.addEventListener("change", () => {
+    const v = promoStyleSelect.value;
+    if (v === "subtle" || v === "story" || v === "direct" || v === "question") {
+      currentPromoStyle = v;
+    }
   });
 
   renderPersonaChips();
@@ -4081,15 +4105,10 @@ document.addEventListener("DOMContentLoaded", () => {
     name.textContent = p.name;
     head.appendChild(name);
 
-    // Kind badge — surface promote-kind so the user can see at a glance
-    // which suggestions will pitch a project vs reply generically.
-    const kindBadge = document.createElement("span");
-    kindBadge.className = "persona-suggest-kind " + (p.kind === "promote" ? "promote" : "general");
-    kindBadge.textContent = p.kind === "promote" ? "🎯 promote" : "general";
-    head.appendChild(kindBadge);
-
     // Single-sub binding: each persona belongs to exactly one sub (the
     // one it was mined from). Show as a small chip with the tier badge.
+    // Promote vs general is no longer a persona property — the
+    // "Promote my thing" checkbox toggles intent independently.
     const fit = document.createElement("span");
     fit.className = "persona-suggest-fit";
     const tierLabel = p.tier ? ` · ${p.tier.toLowerCase()} tier` : "";
@@ -4107,7 +4126,6 @@ document.addEventListener("DOMContentLoaded", () => {
       const persona = {
         id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
         name: p.name,
-        kind: p.kind === "promote" ? "promote" : "general",
         description: p.description,
         age: p.age,
         interests: p.interests,

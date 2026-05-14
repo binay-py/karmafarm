@@ -1042,10 +1042,9 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
   }
 
   // For each tier post: fetch the thread and pull 3 high / 2 mid / 3 low
-  // comments. Bucket by promo regex so general vs promote personas come
-  // from comments that actually match each kind.
-  const tierBlocks = [];     // per-post sample blocks for the prompt
-  const promoComments = [];  // flat list across all tiers (for promo personas)
+  // comments. The human reviews the suggested personas and saves only
+  // the ones worth keeping — no machine-side filtering of the input.
+  const tierBlocks = [];
   for (const tp of tierPosts) {
     let post, comments;
     try {
@@ -1064,9 +1063,6 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     tierBlocks.push(
       `=== ${tp.tier} POST: "${(post?.title || "").slice(0, 120)}" (${tp.listing.score || 0}↑) ===\n${lines}`
     );
-    for (const c of sampled) {
-      if (looksLikePromotion(c.body)) promoComments.push(c);
-    }
   }
 
   if (tierBlocks.length === 0) {
@@ -1108,9 +1104,6 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     tierBlocks.join("\n\n"),
     `=== END SAMPLES ===`,
     ``,
-    `Each persona is "kind": "general" UNLESS the comments under a tier are clearly promotional pitches (people promoting their own thing). In that case mark that tier's persona as "kind": "promote".`,
-    `Promotional comments observed: ${promoComments.length}. If 0 → all personas are "general".`,
-    ``,
     `>>> VOICE PHILOSOPHY (NON-NEGOTIABLE) <<<`,
     `Reddit is humans typing fast on phones. The persona you describe drives an LLM that will later generate replies, so the persona itself must read the same way the persona would write.`,
     ``,
@@ -1141,7 +1134,6 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     `Output a JSON array of EXACTLY 3 personas. Schema:`,
     `{`,
     `  "name": string,        // MAX 15 chars, 1-2 words, no leading "The"`,
-    `  "kind": "general" | "promote",`,
     `  "description": string, // ONE casual sentence, Reddit-register, no corporate diction`,
     `  "age": string,         // "27" or "early 30s"`,
     `  "interests": string,   // 3-5 comma-separated`,
@@ -1149,8 +1141,8 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     `  "voice": string,       // MULTI-LINE bullet block as specified above. REQUIRED.`,
     `  "sub": "${sub}",       // ALWAYS this exact value`,
     `  "tier": "BEST" | "MID" | "WORST",  // which tier this persona was mined from`,
-    `  "styles": [            // EXACTLY 4`,
-    `    { "name": string, "directive": string, "promo"?: "subtle"|"story"|"direct"|"question" },`,
+    `  "styles": [            // EXACTLY 4 stance/mood directives`,
+    `    { "name": string, "directive": string },`,
     `    ...4 total...`,
     `  ]`,
     `}`,
@@ -1158,7 +1150,6 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     `Style names: MAX 14 chars, 1-2 words. Directive: 10-30 words, behavior described (not a label).`,
     `  GOOD directive: "Agree warmly, share a related experience, end on a question that invites more."`,
     `  BAD directive: "agreement", "humor", "skeptical"`,
-    `Set "promo" on every style for "promote" personas; omit it on "general" personas' styles.`,
     ``,
     `OUTPUT ONLY the JSON array. No prose, no markdown fences.`,
   ].join("\n");
@@ -1182,7 +1173,6 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
 
   if (!Array.isArray(parsed)) return { ok: false, error: "Couldn't parse LLM response as an array." };
 
-  const PROMO_VALUES = new Set(["subtle", "story", "direct", "question"]);
   const TIER_VALUES = new Set(["BEST", "MID", "WORST"]);
   const personas = parsed
     .filter((p) => p && p.name)
@@ -1194,20 +1184,14 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     // Hard-require non-empty voice. This IS the new register field.
     .filter((p) => p.voice && String(p.voice).trim().length >= 30)
     .map((p) => {
-      const kind = p.kind === "promote" ? "promote" : "general";
       const styles = Array.isArray(p.styles)
-        ? p.styles.slice(0, 4).map((st) => {
-            const base = {
-              name: String(st?.name || "").slice(0, 14),
-              directive: String(st?.directive || "").slice(0, 320),
-            };
-            if (kind === "promote" && PROMO_VALUES.has(st?.promo)) base.promo = st.promo;
-            return base;
-          }).filter((st) => st.name && st.directive && st.directive.trim().split(/\s+/).length >= 3)
+        ? p.styles.slice(0, 4).map((st) => ({
+            name: String(st?.name || "").slice(0, 14),
+            directive: String(st?.directive || "").slice(0, 320),
+          })).filter((st) => st.name && st.directive && st.directive.trim().split(/\s+/).length >= 3)
         : [];
       return {
         name: String(p.name).slice(0, 15),
-        kind,
         description: String(p.description || "").slice(0, 240),
         age: String(p.age || "").slice(0, 40),
         interests: String(p.interests || "").slice(0, 160),
@@ -1222,5 +1206,5 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     .filter((p) => p.styles.length > 0)
     .slice(0, 6);
 
-  return { ok: true, personas, sub, promoFound: promoComments.length > 0 };
+  return { ok: true, personas, sub };
 }

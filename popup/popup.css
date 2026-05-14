@@ -1688,6 +1688,28 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   word-break: break-word;
 }
 
+/* "Promote my thing" checkbox row + revealed options */
+.promote-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.promote-toggle-row input[type="checkbox"] {
+  margin: 0;
+  cursor: pointer;
+}
+.promote-options {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 /* "+ other personas" toggle button under the persona dropdown */
 .persona-show-others {
   margin: 4px 0 0;

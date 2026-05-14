@@ -3,12 +3,38 @@
 // modules/reddit-api.js. All actual network fetches go through that
 // client, which carries the retry/backoff + old.reddit fallback adapted
 // from reddit_to_llm_text. This module exists to:
-//   - layer a 15-min hot-posts cache + caller-friendly post shape
-//   - layer a 24-hr rules cache + handle the popup message API
+//   - layer per-sub TTL caches around hot-posts + rules
 //   - host text-classification helpers (PROMO_REGEX, looksLikePromotion)
 //   - host the prompt-block formatter (formatHotPostsBlock)
 
 import { fetchSubredditPosts, fetchSubredditRules } from "./reddit-api.js";
+
+// ============================================================
+// Per-sub TTL cache backed by chrome.storage.local
+// ============================================================
+//
+// Storage shape: { [storeKey]: { [subKey]: { value, fetchedAt } } }
+// On fetcher failure, falls back to the stale cached value when present
+// — graceful degradation for transient API hiccups — and re-throws when
+// there's nothing cached to serve.
+
+async function getOrFetchCached(storeKey, subKey, ttlMs, fetcher, { force = false } = {}) {
+  const all = (await chrome.storage.local.get(storeKey))[storeKey] || {};
+  const cached = all[subKey];
+  const fresh = cached && (Date.now() - (cached.fetchedAt || 0)) < ttlMs;
+  if (!force && fresh && cached.value !== undefined) {
+    return cached.value;
+  }
+  try {
+    const value = await fetcher();
+    all[subKey] = { value, fetchedAt: Date.now() };
+    await chrome.storage.local.set({ [storeKey]: all });
+    return value;
+  } catch (e) {
+    if (cached?.value !== undefined) return cached.value;  // serve stale
+    throw e;
+  }
+}
 
 // ============================================================
 // Promotional-comment heuristic
@@ -40,43 +66,32 @@ export function looksLikePromotion(text) {
 // callers (viral block, post-ideas suggester) expect a slightly different
 // shape: { id, permalink, title, body, score, comments, author }. We
 // adapt the shape here so the cached payload matches what every consumer
-// already reads — no widespread caller churn needed.
+// already reads.
 
 export const HOT_POSTS_CACHE_TTL_MS = 15 * 60 * 1000;
 
 export async function fetchHotPosts(subreddit) {
   const sub = (subreddit || "").replace(/^r\//, "").toLowerCase();
   if (!sub) return [];
-
-  const { hotPostsCache = {} } = await chrome.storage.local.get("hotPostsCache");
-  const cached = hotPostsCache[sub];
-  const cacheIsFresh = cached && Date.now() - cached.fetchedAt < HOT_POSTS_CACHE_TTL_MS;
-  const cacheHasIds = !!cached?.posts?.[0]?.id;
-  if (cacheIsFresh && cacheHasIds) {
-    return cached.posts;
-  }
-
   try {
-    const listings = await fetchSubredditPosts(sub, { sort: "hot", limit: 15 });
-    const posts = (listings || [])
-      .filter((l) => l && l.title)
-      .slice(0, 10)
-      .map((l) => ({
-        id: l.postId || "",
-        permalink: l.permalink || "",
-        title: String(l.title).slice(0, 220),
-        body: String(l.selftext || "").slice(0, 350),
-        score: l.score || 0,
-        comments: l.numComments || 0,
-        author: l.author || "?",
-      }));
-
-    hotPostsCache[sub] = { posts, fetchedAt: Date.now() };
-    await chrome.storage.local.set({ hotPostsCache });
-    return posts;
+    return await getOrFetchCached("hotPostsCache", sub, HOT_POSTS_CACHE_TTL_MS, async () => {
+      const listings = await fetchSubredditPosts(sub, { sort: "hot", limit: 15 });
+      return (listings || [])
+        .filter((l) => l && l.title)
+        .slice(0, 10)
+        .map((l) => ({
+          id: l.postId || "",
+          permalink: l.permalink || "",
+          title: String(l.title).slice(0, 220),
+          body: String(l.selftext || "").slice(0, 350),
+          score: l.score || 0,
+          comments: l.numComments || 0,
+          author: l.author || "?",
+        }));
+    });
   } catch (e) {
     console.warn("[hotPosts] fetch failed for r/" + sub + ":", e?.message || e);
-    return cached?.posts || []; // serve stale on transient fail
+    return [];
   }
 }
 
@@ -104,17 +119,10 @@ export async function handleGetSubredditRules({ subreddit, force }) {
   try {
     const sub = (subreddit || "").replace(/^r\//, "").toLowerCase();
     if (!sub) return { success: false, error: "missing subreddit" };
-
-    const { subRulesCache = {} } = await chrome.storage.local.get("subRulesCache");
-    const cached = subRulesCache[sub];
-    if (!force && cached && Date.now() - cached.fetchedAt < RULES_CACHE_TTL_MS) {
-      return { success: true, rules: cached.rules, cached: true };
-    }
-
-    const rules = await fetchSubredditRules(sub);
-    subRulesCache[sub] = { rules, fetchedAt: Date.now() };
-    await chrome.storage.local.set({ subRulesCache });
-    return { success: true, rules, cached: false };
+    const rules = await getOrFetchCached("subRulesCache", sub, RULES_CACHE_TTL_MS,
+      () => fetchSubredditRules(sub),
+      { force: !!force });
+    return { success: true, rules };
   } catch (err) {
     return { success: false, error: String(err?.message || err) };
   }

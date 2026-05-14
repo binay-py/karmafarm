@@ -1,12 +1,14 @@
 // ===== Reddit module =====
-// Everything Reddit-API-shaped: hot-posts fetch + cache, subreddit-rules
-// fetch + cache, post-comments fetch, viral-block formatter, and the
-// promotional-comment heuristic used by the persona suggester.
-//
-// All fetches use the user's session cookies (`credentials: "include"`)
-// because Reddit's public JSON endpoints now 403 anonymous requests
-// from extension contexts. On 403/429 we fall back to old.reddit which
-// often has looser limits.
+// Caching + formatting wrappers around the unified Reddit client in
+// modules/reddit-api.js. All actual network fetches go through that
+// client, which carries the retry/backoff + old.reddit fallback adapted
+// from reddit_to_llm_text. This module exists to:
+//   - layer a 15-min hot-posts cache + caller-friendly post shape
+//   - layer a 24-hr rules cache + handle the popup message API
+//   - host text-classification helpers (PROMO_REGEX, looksLikePromotion)
+//   - host the prompt-block formatter (formatHotPostsBlock)
+
+import { fetchSubredditPosts, fetchSubredditRules } from "./reddit-api.js";
 
 // ============================================================
 // Promotional-comment heuristic
@@ -30,17 +32,15 @@ export function looksLikePromotion(text) {
 }
 
 // ============================================================
-// Hot posts fetch + 15-min cache
+// Hot posts (15-min cache around reddit-api.js)
 // ============================================================
 //
-// Pulls /r/<sub>/hot.json so we can show the LLM what's currently
-// working on that subreddit. The viral-block we inject into the prompt
-// is the strongest signal for matching community taste — what titles
-// get clicks, what body length lands, what tone the upvoters reward
-// this week.
-//
-// Cached 15 min per sub in chrome.storage.local under hotPostsCache so
-// we don't hammer the public API on every generate.
+// fetchSubredditPosts returns { subreddit, postId, title, permalink,
+// score, numComments, author, created, selftext }. The legacy hot-posts
+// callers (viral block, post-ideas suggester) expect a slightly different
+// shape: { id, permalink, title, body, score, comments, author }. We
+// adapt the shape here so the cached payload matches what every consumer
+// already reads — no widespread caller churn needed.
 
 export const HOT_POSTS_CACHE_TTL_MS = 15 * 60 * 1000;
 
@@ -50,8 +50,6 @@ export async function fetchHotPosts(subreddit) {
 
   const { hotPostsCache = {} } = await chrome.storage.local.get("hotPostsCache");
   const cached = hotPostsCache[sub];
-  // Treat cache as stale if it predates the id/permalink fix — those
-  // fields are required for the persona suggester's comment fetch.
   const cacheIsFresh = cached && Date.now() - cached.fetchedAt < HOT_POSTS_CACHE_TTL_MS;
   const cacheHasIds = !!cached?.posts?.[0]?.id;
   if (cacheIsFresh && cacheHasIds) {
@@ -59,38 +57,26 @@ export async function fetchHotPosts(subreddit) {
   }
 
   try {
-    const url = `https://www.reddit.com/r/${encodeURIComponent(sub)}/hot.json?limit=15&raw_json=1`;
-    let res = await fetch(url, { credentials: "include" });
-    if (res.status === 403 || res.status === 429) {
-      const oldUrl = `https://old.reddit.com/r/${encodeURIComponent(sub)}/hot.json?limit=15&raw_json=1`;
-      res = await fetch(oldUrl, { credentials: "include" });
-    }
-    if (!res.ok) {
-      console.warn("[hotPosts] HTTP", res.status, "for r/" + sub);
-      return cached?.posts || []; // serve stale on transient fail
-    }
-
-    const json = await res.json();
-    const children = json?.data?.children || [];
-    const posts = children
-      .map((c) => c.data)
-      .filter((d) => d && !d.stickied && d.title)
+    const listings = await fetchSubredditPosts(sub, { sort: "hot", limit: 15 });
+    const posts = (listings || [])
+      .filter((l) => l && l.title)
       .slice(0, 10)
-      .map((d) => ({
-        id: d.id || "",
-        permalink: d.permalink || "",
-        title: String(d.title).slice(0, 220),
-        body: d.is_self ? String(d.selftext || "").slice(0, 350) : "",
-        score: d.score || 0,
-        comments: d.num_comments || 0,
-        author: d.author || "?",
+      .map((l) => ({
+        id: l.postId || "",
+        permalink: l.permalink || "",
+        title: String(l.title).slice(0, 220),
+        body: String(l.selftext || "").slice(0, 350),
+        score: l.score || 0,
+        comments: l.numComments || 0,
+        author: l.author || "?",
       }));
 
     hotPostsCache[sub] = { posts, fetchedAt: Date.now() };
     await chrome.storage.local.set({ hotPostsCache });
     return posts;
-  } catch (_) {
-    return cached?.posts || [];
+  } catch (e) {
+    console.warn("[hotPosts] fetch failed for r/" + sub + ":", e?.message || e);
+    return cached?.posts || []; // serve stale on transient fail
   }
 }
 
@@ -109,41 +95,10 @@ export function formatHotPostsBlock(sub, posts) {
 }
 
 // ============================================================
-// Post-level comments fetch (used by persona suggester)
+// Subreddit rules (24-hr cache around reddit-api.js)
 // ============================================================
-
-/** Fetch top comments from a Reddit hot post. Returns up to `limit`
- *  comment objects {author, body, score}. Failure is non-fatal — []. */
-export async function fetchPostTopComments(sub, postId, limit = 5) {
-  try {
-    const url = `https://www.reddit.com/r/${encodeURIComponent(sub)}/comments/${encodeURIComponent(postId)}.json?limit=${limit}&sort=top&raw_json=1`;
-    let res = await fetch(url, { credentials: "include" });
-    if (res.status === 403 || res.status === 429) {
-      const alt = `https://old.reddit.com/r/${encodeURIComponent(sub)}/comments/${encodeURIComponent(postId)}.json?limit=${limit}&sort=top&raw_json=1`;
-      res = await fetch(alt, { credentials: "include" });
-    }
-    if (!res.ok) return [];
-    const json = await res.json();
-    const children = json?.[1]?.data?.children || [];
-    return children
-      .map((c) => c.data)
-      .filter((d) => d && d.body && !d.stickied)
-      .slice(0, limit)
-      .map((d) => ({ author: d.author || "?", body: String(d.body).slice(0, 600), score: d.score || 0 }));
-  } catch (_) { return []; }
-}
-
-// ============================================================
-// Subreddit rules fetch + 24-hr cache
-// ============================================================
-//
-// Reddit exposes per-sub rules at /r/<sub>/about/rules.json — public,
-// no auth. Cache for 24h in chrome.storage.local under subRulesCache.
-// We also flag rules whose text matches a self-promotion heuristic so
-// the prompt-builder can warn / soften promote-mode generations.
 
 export const RULES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-export const SELF_PROMO_HEURISTIC = /(self[\s-]?promot|advertis|advertising|spam|9\s*:\s*1|9\s*-\s*1)/i;
 
 export async function handleGetSubredditRules({ subreddit, force }) {
   try {
@@ -156,31 +111,11 @@ export async function handleGetSubredditRules({ subreddit, force }) {
       return { success: true, rules: cached.rules, cached: true };
     }
 
-    const url = `https://www.reddit.com/r/${encodeURIComponent(sub)}/about/rules.json`;
-    let res = await fetch(url, { credentials: "include" });
-    if (res.status === 403 || res.status === 429) {
-      const oldUrl = `https://old.reddit.com/r/${encodeURIComponent(sub)}/about/rules.json`;
-      res = await fetch(oldUrl, { credentials: "include" });
-    }
-    if (!res.ok) return { success: false, error: "HTTP " + res.status };
-    const json = await res.json();
-
-    const rawRules = Array.isArray(json.rules) ? json.rules : [];
-    const rules = rawRules.map((r) => ({
-      shortName: r.short_name || r.shortName || "",
-      description: r.description || r.violation_reason || "",
-      kind: r.kind || "",
-      priority: r.priority,
-      forbidsPromotion: SELF_PROMO_HEURISTIC.test(
-        (r.short_name || "") + " " + (r.description || "") + " " + (r.violation_reason || "")
-      ),
-    }));
-
+    const rules = await fetchSubredditRules(sub);
     subRulesCache[sub] = { rules, fetchedAt: Date.now() };
     await chrome.storage.local.set({ subRulesCache });
-
     return { success: true, rules, cached: false };
   } catch (err) {
-    return { success: false, error: String(err) };
+    return { success: false, error: String(err?.message || err) };
   }
 }

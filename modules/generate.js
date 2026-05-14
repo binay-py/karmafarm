@@ -886,6 +886,133 @@ export async function handleGenerate({
 }
 
 // ============================================================
+// Post ideas suggester — surfaces clickable idea hooks for the user
+// when they land on a subreddit page with nothing typed yet. Combines
+// the sub's studied memory (how good posts on this sub look) with 3
+// current hot titles (what's trending right now). Cached per sub.
+// ============================================================
+
+const POST_IDEAS_CACHE_KEY = "postIdeasCache";
+const POST_IDEAS_TTL_MS = 15 * 60 * 1000;  // 15 minutes
+
+export async function handlePostIdeas({ subreddit, force }) {
+  if (!(await pickProviderForTask("generate"))) {
+    return { ok: false, error: "Add an AI provider first." };
+  }
+  const key = (subreddit || "").replace(/^r\//, "").toLowerCase();
+  if (!key) return { ok: false, error: "No subreddit." };
+
+  // Cache lookup — skip when force=true (user explicitly hit refresh).
+  if (!force) {
+    try {
+      const { [POST_IDEAS_CACHE_KEY]: cache = {} } = await chrome.storage.local.get(POST_IDEAS_CACHE_KEY);
+      const hit = cache[key];
+      if (hit && hit.ts && (Date.now() - hit.ts) < POST_IDEAS_TTL_MS && Array.isArray(hit.ideas) && hit.ideas.length) {
+        return { ok: true, ideas: hit.ideas, cached: true };
+      }
+    } catch (_) { /* fall through to fresh fetch */ }
+  }
+
+  // Read sub memory for voice/style anchoring + fetch 3 hot post titles
+  // for current zeitgeist signal. Both are best-effort.
+  let subProfile = null;
+  try { subProfile = await getSubProfile(key); } catch (_) {}
+
+  let hotTitles = [];
+  try {
+    const hot = await fetchHotPosts(subreddit);
+    hotTitles = (hot || []).slice(0, 3).map((p) => ({
+      title: String(p.title || "").slice(0, 200),
+      score: p.score || 0,
+    }));
+  } catch (_) {}
+
+  // Build the prompt. Sub fingerprint gives the LLM what works structurally;
+  // hot titles give it what's hot right now. Output is 5 concrete post-idea
+  // hooks the user can click to seed the topic textarea.
+  const ws = subProfile?.writingStyle || {};
+  const worksList = (subProfile?.whatWorksForPosts || []).slice(0, 4).map((w) => w.pattern).filter(Boolean);
+  const openers = (subProfile?.openerPatterns || []).slice(0, 4);
+
+  const fingerprintLines = [
+    ws.tone?.length ? `Tone of r/${key}: ${ws.tone.join(", ")}` : "",
+    ws.voice ? `Voice: ${ws.voice}` : "",
+    worksList.length ? `What works for posts: ${worksList.join(" · ")}` : "",
+    openers.length ? `Common openers: ${openers.join(", ")}` : "",
+  ].filter(Boolean).join("\n") || "(no prior study of this sub — infer from hot titles only)";
+
+  const hotTitlesBlock = hotTitles.length
+    ? hotTitles.map((p, i) => `  ${i + 1}. (${p.score}↑) ${p.title}`).join("\n")
+    : "(no hot posts available)";
+
+  const prompt = [
+    `You suggest 5 distinct POST IDEA HOOKS for someone about to write a new post on r/${key}.`,
+    ``,
+    `SUB CONTEXT:`,
+    fingerprintLines,
+    ``,
+    `CURRENTLY HOT ON r/${key}:`,
+    hotTitlesBlock,
+    ``,
+    `TASK:`,
+    `- Output 5 idea hooks the user could write a post around. Each should be a SPECIFIC angle, not a topic category.`,
+    `- Each idea must feel different — span hot takes, asks-for-advice, share-an-experience, hot news reactions, useful tutorials, etc.`,
+    `- Match the sub's voice/tone. If the sub is casual/snarky, ideas should sound casual/snarky.`,
+    `- "title" reads like a real reddit title (lowercase ok, fragments ok, questions ok, ~5-12 words).`,
+    `- "angle" is a one-sentence note about WHAT the user would say in the post body.`,
+    ``,
+    `Output JSON array, EXACTLY 5 items:`,
+    `[`,
+    `  { "title": "string", "angle": "string" },`,
+    `  ...`,
+    `]`,
+    `No prose, no markdown fences. Just the JSON array.`,
+  ].join("\n");
+
+  let raw;
+  try {
+    raw = await llmCall(prompt);
+  } catch (e) {
+    return { ok: false, error: "LLM call failed: " + (e?.message || e) };
+  }
+
+  let parsed = null;
+  try {
+    let s = String(raw).trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
+    const first = s.indexOf("[");
+    const last = s.lastIndexOf("]");
+    if (first !== -1 && last > first) {
+      parsed = JSON.parse(s.slice(first, last + 1));
+    }
+  } catch (_) { parsed = null; }
+
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    return { ok: false, error: "Couldn't parse LLM idea list." };
+  }
+
+  const ideas = parsed
+    .filter((it) => it && typeof it.title === "string" && it.title.trim().length > 0)
+    .map((it) => ({
+      title: String(it.title).slice(0, 240).trim(),
+      angle: String(it.angle || "").slice(0, 320).trim(),
+    }))
+    .slice(0, 5);
+
+  if (ideas.length === 0) {
+    return { ok: false, error: "LLM returned an empty idea list." };
+  }
+
+  // Cache for 15 min so re-opens don't refetch.
+  try {
+    const { [POST_IDEAS_CACHE_KEY]: cache = {} } = await chrome.storage.local.get(POST_IDEAS_CACHE_KEY);
+    cache[key] = { ideas, ts: Date.now() };
+    await chrome.storage.local.set({ [POST_IDEAS_CACHE_KEY]: cache });
+  } catch (_) {}
+
+  return { ok: true, ideas, cached: false };
+}
+
+// ============================================================
 // Cross-post suggestions handler
 // ============================================================
 

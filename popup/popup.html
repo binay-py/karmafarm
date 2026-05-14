@@ -143,6 +143,15 @@
       <div id="subreddit-rules-text" class="rules-text"></div>
     </div>
 
+    <!-- Post-idea suggester — visible on subreddit landing pages only.
+         Click "Get post ideas" → LLM returns 5 clickable hooks (cached
+         per sub for 15min); clicking one fills the textarea below. -->
+    <div id="post-ideas-row" class="post-ideas-row" style="display:none;">
+      <button id="post-ideas-btn" class="link-btn" type="button">💡 Get post ideas</button>
+      <button id="post-ideas-refresh-btn" class="link-btn-icon" type="button" title="Re-fetch ideas" aria-label="Refresh ideas" style="display:none;">↻</button>
+    </div>
+    <div id="post-ideas-list" class="post-ideas-list" style="display:none;"></div>
+
     <!-- Composer — user-intent textarea + Generate button in one bordered
          card. Button label flips to "Regenerate" once a first gen has
          landed. The textarea doubles as the refinement steer for

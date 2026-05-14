@@ -1099,8 +1099,15 @@ document.addEventListener("DOMContentLoaded", () => {
         refreshMemoryIndicator();
         renderContextCard(data);
 
+        // Show the post-ideas suggester button on subreddit landings.
+        // Hidden on actual post pages (different mode — replying, not posting).
+        togglePostIdeasUI(true);
+
         return;
       }
+
+      // Post / reply page — no post ideas needed.
+      togglePostIdeasUI(false);
 
       // Reset fullpost mode when on a non-submit page
       if (isFullPostMode) {
@@ -2047,6 +2054,102 @@ document.addEventListener("DOMContentLoaded", () => {
   // runs server-side; we just no longer expose it to the user.
   function refreshMemoryIndicator() { /* no-op — indicator removed */ }
   function refreshThreadBadge() { /* no-op — indicator removed */ }
+
+  // ===== Post ideas suggester (subreddit landing only) =====
+  // Shows a "💡 Get post ideas" button on subreddit pages. Click → LLM
+  // returns 5 hooks; clicking a hook fills the topic textarea. Cached
+  // per sub server-side for 15 min so refresh is cheap.
+  const postIdeasRow = document.getElementById("post-ideas-row");
+  const postIdeasBtn = document.getElementById("post-ideas-btn");
+  const postIdeasRefreshBtn = document.getElementById("post-ideas-refresh-btn");
+  const postIdeasList = document.getElementById("post-ideas-list");
+
+  function togglePostIdeasUI(show) {
+    if (!postIdeasRow) return;
+    postIdeasRow.style.display = show ? "" : "none";
+    if (!show) {
+      // Hide the list too when leaving subreddit-landing context.
+      if (postIdeasList) {
+        postIdeasList.style.display = "none";
+        postIdeasList.innerHTML = "";
+      }
+      if (postIdeasRefreshBtn) postIdeasRefreshBtn.style.display = "none";
+    }
+  }
+
+  function renderPostIdeas(ideas) {
+    if (!postIdeasList) return;
+    postIdeasList.innerHTML = "";
+    if (!Array.isArray(ideas) || ideas.length === 0) {
+      postIdeasList.style.display = "none";
+      return;
+    }
+    ideas.forEach((idea) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "post-idea-card";
+
+      const title = document.createElement("div");
+      title.className = "post-idea-title";
+      title.textContent = idea.title || "";
+      card.appendChild(title);
+
+      if (idea.angle) {
+        const angle = document.createElement("div");
+        angle.className = "post-idea-angle";
+        angle.textContent = idea.angle;
+        card.appendChild(angle);
+      }
+
+      card.addEventListener("click", () => {
+        // Click an idea → seed the topic textarea. We put the title in
+        // the textarea (the angle is descriptive only). User can edit
+        // before generating.
+        if (topicInput) {
+          topicInput.value = idea.title || "";
+          topicInput.focus();
+        }
+      });
+
+      postIdeasList.appendChild(card);
+    });
+    postIdeasList.style.display = "";
+    if (postIdeasRefreshBtn) postIdeasRefreshBtn.style.display = "";
+  }
+
+  async function fetchPostIdeas({ force = false } = {}) {
+    const sub = (subredditInput?.value || "").trim().replace(/^r\//, "");
+    if (!sub) {
+      showToast("No subreddit detected.");
+      return;
+    }
+    if (postIdeasBtn) {
+      postIdeasBtn.disabled = true;
+      postIdeasBtn.textContent = force ? "Refreshing…" : "Finding ideas…";
+    }
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "postIdeas",
+        subreddit: sub,
+        force,
+      });
+      if (!res?.ok) {
+        showToast(res?.error || "Couldn't get ideas.");
+        return;
+      }
+      renderPostIdeas(res.ideas);
+    } catch (e) {
+      showToast("Idea fetch failed: " + (e?.message || e));
+    } finally {
+      if (postIdeasBtn) {
+        postIdeasBtn.disabled = false;
+        postIdeasBtn.textContent = "💡 Get post ideas";
+      }
+    }
+  }
+
+  postIdeasBtn?.addEventListener("click", () => fetchPostIdeas({ force: false }));
+  postIdeasRefreshBtn?.addEventListener("click", () => fetchPostIdeas({ force: true }));
 
   // ===== Generate =====
   generateBtn?.addEventListener("click", () => doGenerate());
@@ -3225,13 +3328,41 @@ document.addEventListener("DOMContentLoaded", () => {
         body.appendChild(line);
       }
     }
+    if (ws.formality) {
+      const line = document.createElement("div");
+      line.className = "style-line";
+      line.innerHTML = `<b>Formality:</b> ${escHtml(ws.formality)}`;
+      body.appendChild(line);
+    }
+    if (profile.confidence) {
+      const line = document.createElement("div");
+      line.className = "style-line";
+      line.innerHTML = `<b>Confidence:</b> ${escHtml(profile.confidence)}`;
+      body.appendChild(line);
+    }
 
-    appendObjList(body, sub, "What Works", "whatWorks", profile.whatWorks || []);
-    appendObjList(body, sub, "What Fails", "whatFails", profile.whatFails || []);
+    // Mode-split lists — the new sub-study prompt produces these directly,
+    // separated by post vs comment context. Legacy whatWorks/whatFails
+    // (mode-agnostic) are still shown ONLY when present so old profiles
+    // don't appear empty; new studies populate the split versions.
+    appendObjList(body, sub, "What Works For Posts", "whatWorksForPosts", profile.whatWorksForPosts || []);
+    appendObjList(body, sub, "What Fails For Posts", "whatFailsForPosts", profile.whatFailsForPosts || []);
+    appendObjList(body, sub, "What Works For Comments", "whatWorksForComments", profile.whatWorksForComments || []);
+    appendObjList(body, sub, "What Fails For Comments", "whatFailsForComments", profile.whatFailsForComments || []);
+    if (Array.isArray(profile.whatWorks) && profile.whatWorks.length) {
+      appendObjList(body, sub, "What Works (legacy)", "whatWorks", profile.whatWorks);
+    }
+    if (Array.isArray(profile.whatFails) && profile.whatFails.length) {
+      appendObjList(body, sub, "What Fails (legacy)", "whatFails", profile.whatFails);
+    }
     appendStringList(body, sub, "Openers That Land", "openerPatterns", profile.openerPatterns || []);
-    appendFormulaList(body, sub, profile.viralFormulas || []);
-    appendStringList(body, sub, "Banned Phrases", "bannedPhrases", profile.bannedPhrases || []);
     appendStringList(body, sub, "Community Taboos", "communityTaboos", profile.communityTaboos || []);
+    if (Array.isArray(profile.viralFormulas) && profile.viralFormulas.length) {
+      appendFormulaList(body, sub, profile.viralFormulas);
+    }
+    if (Array.isArray(profile.bannedPhrases) && profile.bannedPhrases.length) {
+      appendStringList(body, sub, "Banned Phrases", "bannedPhrases", profile.bannedPhrases);
+    }
 
 
     const clearRow = document.createElement("div");
@@ -3373,8 +3504,14 @@ document.addEventListener("DOMContentLoaded", () => {
       row.appendChild(c);
     }
 
-    // Pin/unpin only applies to object lists (whatWorks/whatFails).
-    if (category === "whatWorks" || category === "whatFails") {
+    // Pin/unpin applies to all object-list (whatWorks/whatFails) categories,
+    // including the mode-split variants.
+    const PINNABLE = new Set([
+      "whatWorks", "whatFails",
+      "whatWorksForPosts", "whatFailsForPosts",
+      "whatWorksForComments", "whatFailsForComments",
+    ]);
+    if (PINNABLE.has(category)) {
       const pinBtn = document.createElement("button");
       pinBtn.className = "sm-btn-mini";
       pinBtn.textContent = pinned ? "Unpin" : "Pin";

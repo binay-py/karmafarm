@@ -39,7 +39,7 @@ import { installSubTracker } from "./modules/sub-tracker.js";
 
 import {
   // Rules handler registered in MESSAGE_HANDLERS. The other reddit
-  // exports (fetchHotPosts, formatHotPostsBlock, fetchPostTopComments,
+  // exports (fetchHotPosts, formatHotPostsBlock,
   // looksLikePromotion) are consumed by modules/generate.js directly.
   handleGetSubredditRules,
 } from "./modules/reddit.js";
@@ -57,6 +57,7 @@ import {
   handleCrossPost,
   handleAiImprove,
   handlePersonasSuggestFromMemory,
+  handlePostIdeas,
 } from "./modules/generate.js";
 
 // (Tone map, voice rules, promo style guides, prompt builders,
@@ -94,6 +95,7 @@ const MESSAGE_HANDLERS = {
   aiGetCatalog: handleAiGetCatalog,
   projectImportFromUrl: handleProjectImportFromUrl,
   personasSuggestFromMemory: handlePersonasSuggestFromMemory,
+  postIdeas: handlePostIdeas,
 };
 
 
@@ -310,7 +312,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 // (fetchHotPosts, formatHotPostsBlock, handleGetSubredditRules, plus
-//  PROMO_REGEX, looksLikePromotion, fetchPostTopComments, and the cache
+//  PROMO_REGEX, looksLikePromotion, and the cache
 //  TTL / heuristic constants — all live in modules/reddit.js)
 
 // (Memory storage constants, prefs, episodic + thread + subprofile

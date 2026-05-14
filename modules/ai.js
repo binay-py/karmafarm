@@ -161,21 +161,21 @@ export async function callOpenAILike({ key, model, url, prompt }) {
       messages: [{ role: "user", content: prompt }],
       temperature: 0.9,
       max_tokens: 2048,
-      // Suppress chain-of-thought OUTPUT across providers. We can't
-      // forbid the model from reasoning (some OpenRouter endpoints reject
-      // `reasoning.enabled: false` with 400 — reasoning is mandatory on
-      // those models). What we CAN do is ask the model to reason
-      // internally but not return the trace, and keep effort low so the
-      // model doesn't burn its token budget on CoT before answering.
+      // Suppress chain-of-thought OUTPUT. Some endpoints reject hard
+      // disables (`reasoning.enabled: false` → 400), so we ask the model
+      // to reason internally but not return the trace, and keep effort
+      // minimal so it doesn't burn the token budget before answering.
       //
       // - `reasoning.exclude: true`  → OpenRouter: emit content only, drop the CoT trace
       // - `reasoning.effort: "low"`  → OpenRouter / OpenAI o-series: minimum CoT
       // - `reasoning_effort: "low"`  → OpenAI direct (older field name)
-      // - `enable_thinking: false`   → Qwen / Alibaba (different field, ignored elsewhere)
-      // Unknown fields are silently ignored by providers that don't recognise them.
+      //
+      // We deliberately do NOT send `enable_thinking: false` — Groq
+      // rejects it as an unsupported property and a few other strict
+      // providers do too. Models that use that flag (Qwen/Alibaba on
+      // their native API) aren't in our supported set.
       reasoning: { exclude: true, effort: "low" },
       reasoning_effort: "low",
-      enable_thinking: false,
     }),
   });
   if (!res.ok) {

@@ -2116,8 +2116,59 @@ document.addEventListener("DOMContentLoaded", () => {
     // "Post" mode used to generate only a body. Reddit needs a title too,
     // and there's an existing `fullpost` generator that pair-generates
     // TITLE + FLAIR + BODY in one LLM call. Route post → fullpost so every
-    // Post produces a title automatically. Other modes pass through unchanged.
-    const effectiveMode = currentMode === "post" ? "fullpost" : currentMode;
+    // Post produces a title automatically. Comment mode splits into two
+    // explicit modes downstream depending on whether a comment is picked:
+    //   - no pick → mode: "comment"  → TARGET: the post
+    //   - picked  → mode: "reply"    → TARGET: that specific comment
+    // The split happens HERE so the prompt knows unambiguously what we
+    // are responding to (used to be inferred from regex markers — fragile).
+    let effectiveMode;
+    if (currentMode === "post") effectiveMode = "fullpost";
+    else if (currentMode === "comment" && selectedCommentIdx !== "") effectiveMode = "reply";
+    else effectiveMode = currentMode;
+
+    // Build the structured comment-side payload. None of this is in the
+    // topic string — that stays for the user-intent + post-body content
+    // the popup already manages. Empty fields mean "no signal here".
+    let replyTargetPayload = null;
+    let allCommentsBlockText = "";
+    let parentChainBlockText = "";
+    if (effectiveMode === "reply" && lastPageData?.allComments) {
+      const idx = parseInt(selectedCommentIdx);
+      const picked = lastPageData.allComments[idx];
+      if (picked) {
+        const analysis = detectSentiment(picked.text || "");
+        replyTargetPayload = {
+          author: picked.author || "someone",
+          body: picked.text || "",
+          isOP: !!picked.isOP,
+          sentiment: analysis.label,
+          types: analysis.type,
+        };
+        // Parent chain — full text of each ancestor comment.
+        if (Array.isArray(picked.parentChain) && picked.parentChain.length) {
+          parentChainBlockText = picked.parentChain.map((p) => {
+            const role = p.isOP ? " (OP)" : "";
+            return `--- u/${p.author}${role} wrote:\n${p.text}`;
+          }).join("\n");
+        }
+      }
+    }
+    // "Other comments" block is the surrounding thread context. Always
+    // include the same compressed list — for reply mode it's BACKGROUND,
+    // for comment mode it's BACKGROUND too (the prompt builder labels
+    // both ways correctly). Up to 25 comments, trimmed.
+    if ((effectiveMode === "comment" || effectiveMode === "reply") &&
+        Array.isArray(lastPageData?.allComments) && lastPageData.allComments.length > 0) {
+      const pickedIdx = effectiveMode === "reply" ? parseInt(selectedCommentIdx) : -1;
+      allCommentsBlockText = lastPageData.allComments.slice(0, 25).map((c, i) => {
+        if (i === pickedIdx) return null; // skip the target — it's in replyTarget
+        const role = c.isOP ? " (OP)" : "";
+        const trimmed = c.text.length > 300 ? c.text.slice(0, 300) + "..." : c.text;
+        return `${i + 1}. u/${c.author}${role}: ${trimmed}`;
+      }).filter(Boolean).join("\n");
+    }
+
     try {
       const response = await chrome.runtime.sendMessage({
         type: "generate",
@@ -2134,6 +2185,12 @@ document.addEventListener("DOMContentLoaded", () => {
         // memory will append this generation as a thread interaction.
         threadId: lastPageData?.threadId || null,
         threadPost: lastPageData?.threadPost || null,
+        // Structured comment-side context — the prompt builder prefers
+        // these over regex-parsing the topic string.
+        replyTarget: replyTargetPayload,
+        allCommentsBlock: allCommentsBlockText,
+        parentChainBlock: parentChainBlockText,
+        isUserOP: !!isUserOP,
       });
 
       if (response.error) {

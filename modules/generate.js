@@ -153,9 +153,9 @@ const PROMO_DOLIST_CAP = {
 // first (so it has the situation), then the promote intent block last
 // (so it dominates the final output decision).
 
-export function buildPromotePrompt(subreddit, topic, mode, tone, persona, project, promoStyle, rules, viralBlock = "") {
+export function buildPromotePrompt(subreddit, topic, mode, tone, persona, project, promoStyle, rules, viralBlock = "", ctx = {}) {
   const sub = (subreddit || "").replace(/^r\//, "");
-  const base = buildPrompt(subreddit, topic, mode, tone, persona, "", viralBlock);
+  const base = buildPrompt(subreddit, topic, mode, tone, persona, "", viralBlock, ctx);
   const styleKey = PROMO_STYLE_GUIDES[promoStyle] ? promoStyle : "subtle";
   const styleLine = PROMO_STYLE_GUIDES[styleKey];
 
@@ -213,7 +213,7 @@ export function buildPromotePrompt(subreddit, topic, mode, tone, persona, projec
 // Base prompt builder — modes: titles, post, fullpost, comment (reply/OP)
 // ============================================================
 
-export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, viralBlock = "") {
+export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, viralBlock = "", ctx = {}) {
   const sub = subreddit.replace(/^r\//, "");
 
   // Viral context is injected as its own block, separate from the POST block.
@@ -222,61 +222,98 @@ export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, vir
   // pre-block label so the LLM never confuses the two.
   const viralSection = viralBlock ? viralBlock + "\n\nThe titles above are community reference, NOT the post you're responding to. Use them only to match the sub's tone, length, and hook style.\n" : "";
 
-  // Detect refinement instruction
+  // Detect refinement instruction (kept in topic — it's the user's own
+  // "regenerate with this change" steer).
   const refineMatch = topic.match(/\[REFINEMENT\]:\s*([\s\S]+?)$/);
   const refinement = refineMatch ? refineMatch[1].trim() : "";
   const cleanedTopic = refineMatch
     ? topic.replace(/\n*\[REFINEMENT\]:\s*[\s\S]+?$/, "").trim()
     : topic;
 
-  // Detect if user is the OP
-  const isUserOP = cleanedTopic.includes("[YOU ARE THE OP OF THIS POST]");
-  const cleanTopic = cleanedTopic
+  // Structured-params path (preferred) vs legacy regex-marker fallback.
+  // The popup now sends `ctx` with { isUserOP, replyTarget, allComments,
+  // parentChain }. Older callers (or content-script flows) still embed
+  // [YOU ARE THE OP …] / [ALL COMMENTS …] / [REPLY TO THIS COMMENT …]
+  // markers inside the topic; the regex branch is a fallback only used
+  // when the structured field is absent.
+  const isUserOP = ctx.isUserOP === true
+    || /\[YOU ARE THE OP OF THIS POST\]/.test(cleanedTopic);
+  let workingTopic = cleanedTopic
     .replace(/\n*\[YOU ARE THE OP OF THIS POST\]\n*/g, "\n")
     .trim();
 
-  // Detect all-comments context (full conversation on the post)
-  const allCommentsMatch = cleanTopic.match(
-    /\[ALL COMMENTS ON THIS POST[^\]]*\]:([\s\S]*?)--- end of all comments ---/
-  );
-  const allCommentsContext = allCommentsMatch ? allCommentsMatch[1].trim() : "";
-  const topicNoAllComments = cleanTopic
-    .replace(
-      /\n*\[ALL COMMENTS ON THIS POST[^\]]*\]:[\s\S]*?--- end of all comments ---\n*/g,
-      "\n"
-    )
-    .trim();
+  let allCommentsContext = "";
+  if (typeof ctx.allCommentsBlock === "string" && ctx.allCommentsBlock.trim()) {
+    allCommentsContext = ctx.allCommentsBlock.trim();
+  } else {
+    const allCommentsMatch = workingTopic.match(
+      /\[ALL COMMENTS ON THIS POST[^\]]*\]:([\s\S]*?)--- end of all comments ---/
+    );
+    if (allCommentsMatch) {
+      allCommentsContext = allCommentsMatch[1].trim();
+      workingTopic = workingTopic
+        .replace(/\n*\[ALL COMMENTS ON THIS POST[^\]]*\]:[\s\S]*?--- end of all comments ---\n*/g, "\n")
+        .trim();
+    }
+  }
 
-  // Detect thread context (supports both old and new label format)
-  const threadMatch = topicNoAllComments.match(
-    /\[(?:DIRECT )?THREAD CONTEXT[^\]]*\]:([\s\S]*?)--- end of thread context ---/
-  );
-  const threadContext = threadMatch ? threadMatch[1].trim() : "";
-  const topicNoThread = topicNoAllComments
-    .replace(
-      /\n*\[(?:DIRECT )?THREAD CONTEXT[^\]]*\]:[\s\S]*?--- end of thread context ---\n*/g,
-      "\n"
-    )
-    .trim();
+  let threadContext = "";
+  if (typeof ctx.parentChainBlock === "string" && ctx.parentChainBlock.trim()) {
+    threadContext = ctx.parentChainBlock.trim();
+  } else {
+    const threadMatch = workingTopic.match(
+      /\[(?:DIRECT )?THREAD CONTEXT[^\]]*\]:([\s\S]*?)--- end of thread context ---/
+    );
+    if (threadMatch) {
+      threadContext = threadMatch[1].trim();
+      workingTopic = workingTopic
+        .replace(/\n*\[(?:DIRECT )?THREAD CONTEXT[^\]]*\]:[\s\S]*?--- end of thread context ---\n*/g, "\n")
+        .trim();
+    }
+  }
 
-  // Detect pre-analyzed comment metadata (sentiment + type from popup)
-  const analysisMatch = topicNoThread.match(
-    /\[COMMENT ANALYSIS:\s*sentiment=(\w+),\s*type=([^\]]+)\]/
-  );
-  const commentSentiment = analysisMatch ? analysisMatch[1] : "";
-  const commentTypes = analysisMatch ? analysisMatch[2].split("+") : [];
-  const topicNoAnalysis = topicNoThread
+  let commentSentiment = "";
+  let commentTypes = [];
+  if (ctx.replyTarget && (ctx.replyTarget.sentiment || ctx.replyTarget.types)) {
+    commentSentiment = String(ctx.replyTarget.sentiment || "");
+    commentTypes = Array.isArray(ctx.replyTarget.types) ? ctx.replyTarget.types : [];
+  } else {
+    const analysisMatch = workingTopic.match(
+      /\[COMMENT ANALYSIS:\s*sentiment=(\w+),\s*type=([^\]]+)\]/
+    );
+    if (analysisMatch) {
+      commentSentiment = analysisMatch[1];
+      commentTypes = analysisMatch[2].split("+");
+    }
+  }
+  workingTopic = workingTopic
     .replace(/\n*\[COMMENT ANALYSIS:[^\]]*\]\n*/g, "\n")
     .trim();
 
-  // Detect reply target
-  const replyMatch = topicNoAnalysis.match(
-    /\[REPLY TO THIS COMMENT(?: by (u\/\S+)(?: \((\w+)\))?)?\]:\s*([\s\S]+?)$/
-  );
-  const isReply = !!replyMatch;
-  const replyAuthor = replyMatch ? replyMatch[1] || "someone" : "";
-  const replyRole = replyMatch ? replyMatch[2] || "commenter" : "";
-  const replyTarget = replyMatch ? replyMatch[3].trim() : "";
+  // Reply target — structured-param wins. Falls back to the legacy
+  // [REPLY TO THIS COMMENT …] marker. `mode === "reply"` is the
+  // explicit signal; everything else with no replyTarget falls into the
+  // comment-on-post branch.
+  let isReply = false, replyAuthor = "", replyRole = "", replyTarget = "";
+  if (mode === "reply" && ctx.replyTarget && ctx.replyTarget.body) {
+    isReply = true;
+    replyAuthor = "u/" + (ctx.replyTarget.author || "someone");
+    replyRole = ctx.replyTarget.isOP ? "OP" : "commenter";
+    replyTarget = String(ctx.replyTarget.body).trim();
+  } else {
+    const replyMatch = workingTopic.match(
+      /\[REPLY TO THIS COMMENT(?: by (u\/\S+)(?: \((\w+)\))?)?\]:\s*([\s\S]+?)$/
+    );
+    if (replyMatch) {
+      isReply = true;
+      replyAuthor = replyMatch[1] || "someone";
+      replyRole = replyMatch[2] || "commenter";
+      replyTarget = replyMatch[3].trim();
+      workingTopic = workingTopic.replace(replyMatch[0], "").trim();
+    }
+  }
+
+  const topicNoAnalysis = workingTopic;
 
   // Build extra blocks for tone, persona, reaction, refinement
   const toneBlock =
@@ -434,87 +471,64 @@ export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, vir
     ].join("\n");
   }
 
-  // ===== Comment mode =====
-  if (isReply && isUserOP) {
-    const postContext = topicNoAnalysis.replace(replyMatch[0], "").trim();
-    const allCommentsBlock = allCommentsContext
-      ? `\nALL COMMENTS ON THIS POST (read ALL of these to understand the full conversation before replying):\n"""\n${allCommentsContext}\n"""\n`
-      : "";
-    const threadBlock = threadContext
-      ? `\nDIRECT THREAD CONTEXT (parent comments in the reply chain above the comment you're replying to):\n"""\n${threadContext}\n"""\n`
-      : "";
-    const energyRuleOP = hasUserTone
-      ? "Use the user's selected tone — overrides energy matching."
-      : "Match their energy: nice = nice back, rude = clap back, sarcasm = banter, trolling = one-liner roast. Never be nice to rude or rude to nice.";
-    return [
-      `You are the OP on r/${sub}. This is YOUR post and someone commented on it.`,
-      extras,
-      ``,
-      viralSection,
-      `YOUR POST: ${postContext}`,
-      allCommentsBlock,
-      threadBlock,
-      `COMMENT by ${replyAuthor} ${replyRole === "OP" ? "(your own earlier comment)" : "(a commenter)"}:`,
-      `"""`,
-      replyTarget,
-      `"""`,
-      "",
-      "Before writing: read the whole thread; identify their stance (agree/disagree/neutral) and intent (asking/advising/joking/correcting/trolling). Never question someone who's clearly agreeing with you.",
-      energyRuleOP,
-      "",
-      voiceBlock,
-      "",
-      "OP REPLY RULES:",
-      "- You wrote the post — respond with authority on your own topic.",
-      "- If they agree: validate, build on their point, bond.",
-      "- If they shared code: actually engage with it.",
-      "- If they asked: answer with specifics from your experience.",
-      "- 1-4 sentences. Longer only when technical content needs it.",
-      "- Don't start with \"Thanks for your comment\" / \"I appreciate\".",
-      "",
-      "Give me exactly 3 reply options — each a DIFFERENT approach:",
-      "1. Agree/build (if they support you) or defend (if they disagree).",
-      "2. Share more of your experience or add new context.",
-      "3. Shorter/punchier — funny, grateful, or a quick one-liner.",
-      "Number them 1-3. Nothing else.",
-    ].join("\n");
-  }
+  // ===== Comment-side modes — three explicit branches =====
+  //
+  // (1) REPLY:  user picked a specific comment to reply to.
+  //             TARGET = that comment. Post body + parent chain = CONTEXT.
+  // (2) COMMENT (OP):  user is the OP, dropping a top-level comment on
+  //             their OWN post. TARGET = the post they wrote.
+  // (3) COMMENT (default): user is dropping a top-level comment on
+  //             SOMEONE ELSE's post. TARGET = the post. Other comments
+  //             are CONTEXT — the LLM must NOT reply to any of them.
+  //
+  // No regex inference inside branches — the routing decision was made
+  // above using ctx (structured params) with a regex fallback for legacy
+  // string markers.
 
   if (isReply) {
-    const postContext = topicNoAnalysis.replace(replyMatch[0], "").trim();
+    const postContext = topicNoAnalysis;
     const allCommentsBlock = allCommentsContext
-      ? `\nALL COMMENTS ON THIS POST (read ALL of these to understand the full conversation and what everyone is saying):\n"""\n${allCommentsContext}\n"""\n`
+      ? `\nOTHER COMMENTS IN THE THREAD (background only — do NOT reply to any of these):\n"""\n${allCommentsContext}\n"""\n`
       : "";
     const threadBlock = threadContext
-      ? `\nDIRECT THREAD CONTEXT (parent comments in the reply chain above the comment you're replying to):\n"""\n${threadContext}\n"""\n`
+      ? `\nPARENT CHAIN (the conversation leading INTO the comment you're replying to):\n"""\n${threadContext}\n"""\n`
+      : "";
+    const opSelfNote = isUserOP
+      ? "\nYOU WROTE THE POST (you are OP). Respond with authority on your own topic."
       : "";
     const energyRule = hasUserTone
       ? "Use the user's selected tone — overrides energy matching."
       : "Match their energy: nice = nice back, rude = clap back, sarcasm = banter, trolling = one-liner roast. Never be nice to rude or rude to nice.";
     return [
-      `You're scrolling r/${sub} and you see this comment. Write a reply like a real person would.`,
+      `>>> TARGET: reply to a SPECIFIC comment by ${replyAuthor} on r/${sub} <<<`,
+      `You are NOT replying to the post. You are NOT replying to other commenters. The ONE comment shown at the bottom of this prompt is what you respond to.`,
       extras,
       viralSection,
-      `The post is about: ${postContext}`,
-      allCommentsBlock,
+      `POST (background context — the thread this comment lives in):`,
+      `"""`,
+      postContext,
+      `"""`,
       threadBlock,
-      `Comment by ${replyAuthor} ${replyRole === "OP" ? "(they are the OP)" : ""}:`,
+      allCommentsBlock,
+      opSelfNote,
+      ``,
+      `>>> THE COMMENT YOU ARE REPLYING TO — by ${replyAuthor}${replyRole === "OP" ? " (they are the OP)" : ""} <<<`,
       `"""`,
       replyTarget,
       `"""`,
       "",
-      "Before writing: read the thread; identify their stance (agree/disagree/neutral) and intent (helping/asking/correcting/joking/trolling); decide if they're right or wrong. Never question someone clearly agreeing.",
+      "Before writing: read the parent chain; identify their stance (agree/disagree/neutral) and intent (helping/asking/correcting/joking/trolling); decide if they're right or wrong. Never question someone clearly agreeing.",
       energyRule,
       "",
       voiceBlock,
       "",
       "REPLY RULES:",
+      "- Engage with what THIS commenter said, not the post and not the other commenters.",
       "- If they posted code: engage with the actual code, not \"nice code\".",
       "- If they're wrong: correct them. If rude about being wrong: roast them for it.",
-      "- If they're right and helpful: acknowledge naturally, add your own experience.",
-      "- Respond to specific content, not the general vibe.",
+      "- Respond to their specific content, not the general thread vibe.",
       "- 1-4 sentences. Longer only when technical content needs it.",
-      "- Don't start with \"Great point!\" / \"This!\" / \"Absolutely!\".",
+      "- Don't start with \"Great point!\" / \"This!\" / \"Absolutely!\" / \"Thanks for your comment\".",
       "",
       "Give me exactly 3 reply options — each a DIFFERENT approach:",
       "1. Agree/build (if right) or disagree (if wrong).",
@@ -527,12 +541,12 @@ export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, vir
   if (isUserOP) {
     const opPostContext = topicNoAnalysis;
     const opAllCommentsBlock = allCommentsContext
-      ? `\nOTHER COMMENTS ON YOUR POST (read these to know what people are saying):\n"""\n${allCommentsContext}\n"""\n`
+      ? `\nOTHER COMMENTS ON YOUR POST (background — what people are saying. Do NOT reply to any of them; pick one with Reply mode for that):\n"""\n${allCommentsContext}\n"""\n`
       : "";
     return [
-      `You are the ORIGINAL POSTER (OP) on r/${sub}. This is YOUR post. You want to drop a comment on your own post.`,
+      `>>> TARGET: comment on YOUR OWN post on r/${sub} (you are OP) <<<`,
+      `You wrote this post. You're dropping a top-level comment on it — adding context, an update, or a follow-up thought. You are NOT replying to any specific commenter below.`,
       extras,
-      ``,
       viralSection,
       `YOUR POST:`,
       `"""`,
@@ -543,32 +557,37 @@ export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, vir
       "ANALYZE YOUR OWN POST FIRST:",
       "- What kind of post is this? (question, rant, showing off, asking for help, sharing code, sharing a story?)",
       "- Does the post contain code, links, images, or technical content?",
-      "- What useful thing can you add as the OP that you didnt say in the original post?",
+      "- What useful thing can you add as the OP that you didn't say in the original post?",
       "",
       voiceBlock,
       "",
       "OP COMMENT RULES:",
-      "- Add something NEW — extra context, a follow-up, a clarification, an update, a reaction to the thread",
-      "- Dont repeat whats already in the post",
-      "- Keep it natural. 1-4 sentences each",
+      "- Add something NEW — extra context, a follow-up, a clarification, an update, a reaction to the thread.",
+      "- Don't repeat what's already in the post.",
+      "- Don't address any specific commenter — this is a top-level comment, not a reply.",
+      "- Keep it natural. 1-4 sentences each.",
       "",
-      "Give me exactly 3 comment options, numbered 1-3. nothing else.",
+      "Give me exactly 3 comment options, numbered 1-3. Nothing else.",
     ].join("\n");
   }
 
-  // General comments on someone else's post
+  // ===== Default: top-level comment on someone else's post =====
+  // This is the case that historically went wrong — the LLM would pick
+  // one of the comments in the thread and reply to THAT instead of the
+  // post. The header here is loud about the target.
   const generalCommentsBlock = allCommentsContext
-    ? `\nOTHER COMMENTS ON THIS POST (read these to understand what people are saying — dont repeat what others already said):\n"""\n${allCommentsContext}\n"""\n`
+    ? `\nOTHER COMMENTS ON THIS POST (background context — what others are saying so you don't repeat them. Do NOT reply TO any of them. To reply to a specific commenter, the user would explicitly pick one):\n"""\n${allCommentsContext}\n"""\n`
     : "";
   const energyMatchGeneral = hasUserTone
     ? "- YOUR TONE: Follow the user's selected tone (see above). This overrides energy matching."
-    : "- MATCH THE ENERGY: if the post is wholesome → be warm. if its a rant → empathize or push back. if its funny → be funny back. if its a bad take → call it out. READ THE ROOM.";
+    : "- MATCH THE POST's energy: wholesome → warm. rant → empathize or push back. funny → be funny back. bad take → call it out. READ THE POST.";
   return [
-    `You're a real person browsing r/${sub} and you see this post. Drop a comment like you normally would.`,
+    `>>> TARGET: the POST itself on r/${sub} <<<`,
+    `You are dropping a top-level comment ON THE POST below. You are NOT replying to any commenter — the comments are background only. If the post asks a question, answer the POST's question. If the post pitches/shows something, react to the POST's content. Treat the comments as "what others already said so I won't repeat them" — never as a target.`,
     extras,
     ``,
     viralSection,
-    `POST:`,
+    `>>> THE POST YOU'RE COMMENTING ON <<<`,
     `"""`,
     topicNoAnalysis,
     `"""`,
@@ -576,24 +595,23 @@ export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, vir
     "",
     "ANALYZE THE POST FIRST:",
     "- What kind of post is this? (question, rant, tutorial, meme, code, showcase, discussion, help request, rage bait, hot take, flex?)",
-    "- Does it contain code? If yes — what language, what does it do, is it correct?",
-    "- Is the person right or wrong about what they're saying?",
+    "- Does the POST contain a direct question? If yes — answer IT.",
+    "- Does the POST pitch / show a product / share an update? React to THAT.",
     energyMatchGeneral,
-    "- What would a real person with relevant experience actually comment?",
+    "- What would a real person with relevant experience actually comment ON THIS POST?",
     "",
     voiceBlock,
     "",
     "COMMENT RULES:",
-    "- React to the SPECIFIC content, not just the general vibe",
-    "- If there's CODE: engage with the code. suggest an improvement, point out a bug",
-    "- If there's a QUESTION: actually answer it with real info",
-    "- If they're WRONG: correct them. if they're RIGHT: agree and add something",
-    "- Mix em up: one technical/specific, one casual reaction, one adding your own experience",
-    "- 1-4 sentences each. longer if the post has technical content worth engaging with",
-    "- Dont start every comment with 'I'. mix up how you open",
-    "- No emojis unless r/" + sub + " actually uses them",
+    "- React to the POST's content, not the comments shown for context.",
+    "- If the POST has CODE: engage with that code.",
+    "- If the POST has a QUESTION: actually answer it.",
+    "- Mix em up: one technical/specific, one casual reaction, one adding your own experience.",
+    "- 1-4 sentences each. Longer if the post has technical content worth engaging with.",
+    "- Don't start every comment with 'I'. Mix up how you open.",
+    "- No emojis unless r/" + sub + " actually uses them.",
     "",
-    "Give me exactly 3 comments, numbered 1-3. nothing else.",
+    "Give me exactly 3 comments, numbered 1-3. Nothing else.",
   ].join("\n");
 }
 
@@ -639,7 +657,16 @@ export function parseResults(raw, mode) {
 // Main generate handler — orchestrates prompt + LLM + memory write
 // ============================================================
 
-export async function handleGenerate({ subreddit, topic, mode, tone, personaId, reaction, flavor, promoStyle, projectId, threadId, threadPost }) {
+export async function handleGenerate({
+  subreddit, topic, mode, tone, personaId, reaction,
+  flavor, promoStyle, projectId, threadId, threadPost,
+  // Structured comment-side params (preferred over topic-string markers).
+  // - replyTarget: { author, body, isOP, sentiment?, types? } when mode==="reply"
+  // - allCommentsBlock: pre-formatted "OTHER COMMENTS …" text from popup
+  // - parentChainBlock: pre-formatted parent-chain text from popup
+  // - isUserOP: true when user is OP of this post (modifier on both comment + reply modes)
+  replyTarget, allCommentsBlock, parentChainBlock, isUserOP,
+}) {
   try {
     const activeCfg = await pickProviderForTask("generate");
     if (!activeCfg) {
@@ -689,7 +716,7 @@ export async function handleGenerate({ subreddit, topic, mode, tone, personaId, 
     // has no specific instruction for THIS reply; we'd silently generate
     // a generic "in-character" output, which is exactly the fallback
     // pattern we forbid.
-    const moodRequired = mode === "comment" || mode === "fullpost";
+    const moodRequired = mode === "comment" || mode === "reply" || mode === "fullpost";
     if (moodRequired && !reaction) {
       return { error: "Pick a mood — it's the persona's stance for this reply.", noMood: true };
     }
@@ -713,17 +740,30 @@ export async function handleGenerate({ subreddit, topic, mode, tone, personaId, 
     // for active threads — fresh fetch keeps replies relevant. Fail soft:
     // if Reddit is down, the topic blob from content.js still gets the
     // generation through.
+    // Live-thread fetch — only when there's a Reddit thread we're operating
+    // inside (comment OR reply mode). Shape adapts per mode so the LLM
+    // doesn't see comments dumped twice (once here, once in OTHER COMMENTS).
+    //
+    //  - mode === "comment": include POST BODY ONLY. The comments list
+    //    stays in OTHER COMMENTS (context-labeled). Avoids the LLM
+    //    latching onto a juicy comment as the reply target.
+    //  - mode === "reply":   include POST BODY + parent chain. The
+    //    target comment is in the prompt builder under THE COMMENT YOU
+    //    ARE REPLYING TO. Other thread comments stay in OTHER COMMENTS.
     let liveThreadBlock = "";
-    if (mode === "comment" && threadPost?.url) {
+    const isCommentSide = mode === "comment" || mode === "reply";
+    if (isCommentSide && threadPost?.url) {
       try {
         const postId = extractPostIdFromUrl(threadPost.url);
         const subKey = (subreddit || "").replace(/^r\//, "").toLowerCase();
         if (postId && subKey) {
           const { post, comments } = await fetchPost(subKey, postId);
+          // Compress only when mode needs comments. For mode==="comment"
+          // we send empty comments — post body alone is what we want.
           const compressed = await compressThread({
             postBody: post?.selftext || "",
             parentChain: [],
-            comments: comments || [],
+            comments: mode === "reply" ? (comments || []) : [],
           });
           liveThreadBlock = formatLiveThreadBlock(compressed, post?.title || threadPost.title || "");
         }
@@ -732,11 +772,12 @@ export async function handleGenerate({ subreddit, topic, mode, tone, personaId, 
       }
     }
 
-    // Hot posts as a viral-context block. Always include for posts; for
-    // comments, only include when the live thread is short enough that
-    // adding ~10 titles won't crowd out the actual conversation context.
+    // Hot posts as a viral-context block. Always include for post-side
+    // modes; for comment/reply, only include when the live thread is
+    // short enough that adding ~10 titles won't crowd out the actual
+    // conversation context.
     let viralBlock = "";
-    const includeViral = mode !== "comment" || liveThreadBlock.length < 1000;
+    const includeViral = !isCommentSide || liveThreadBlock.length < 1000;
     if (includeViral) {
       try {
         const hotPosts = await fetchHotPosts(subreddit);
@@ -747,13 +788,23 @@ export async function handleGenerate({ subreddit, topic, mode, tone, personaId, 
       } catch (_) { /* no-op */ }
     }
 
+    // Bundle the structured comment-side context for buildPrompt. Empty
+    // strings mean "fall back to legacy topic-marker parsing" — keeps
+    // older popup builds working until they're updated.
+    const promptCtx = {
+      isUserOP: isUserOP === true,
+      replyTarget: replyTarget || null,
+      allCommentsBlock: allCommentsBlock || "",
+      parentChainBlock: parentChainBlock || "",
+    };
+
     let prompt = flavor === "promote"
-      ? buildPromotePrompt(subreddit, topic, mode, tone, persona, project, promoStyle, rules, viralBlock)
-      : buildPrompt(subreddit, topic, mode, tone, persona, reaction, viralBlock);
+      ? buildPromotePrompt(subreddit, topic, mode, tone, persona, project, promoStyle, rules, viralBlock, promptCtx)
+      : buildPrompt(subreddit, topic, mode, tone, persona, reaction, viralBlock, promptCtx);
 
     // Prepend the live thread block so it sits above the prompt builder's
-    // own "Here's the post you're responding to" section — the FRESH
-    // THREAD label tells the LLM to prefer it over anything else.
+    // own POST/REPLY section — the FRESH THREAD label tells the LLM to
+    // prefer it over anything else.
     if (liveThreadBlock) {
       prompt = liveThreadBlock + "\n\n" + prompt;
     }

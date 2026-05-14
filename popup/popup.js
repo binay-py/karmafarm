@@ -991,11 +991,55 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  async function readPage() {
+  // Retry chain for Reddit's lazy comment hydration. The URL settles
+  // before the comment shreddit elements are rendered into the DOM, so
+  // a single readPage at popup-open / tab-change time often returns 0
+  // comments. We silently re-scrape after a delay, up to 4 attempts,
+  // backing off slightly each time. Cancelled when:
+  //   - readPage is called again non-silently (user navigated / switched tab)
+  //   - a retry succeeds (gets comments)
+  //   - retry budget exhausted
+  let _emptyCommentsRetryTimer = null;
+  let _emptyCommentsRetryCount = 0;
+  const EMPTY_RETRY_DELAYS_MS = [1200, 1800, 2500, 4000];
+
+  function clearEmptyCommentsRetry() {
+    if (_emptyCommentsRetryTimer) clearTimeout(_emptyCommentsRetryTimer);
+    _emptyCommentsRetryTimer = null;
+  }
+
+  function maybeScheduleCommentsRetry(data) {
+    // Only retry on real post pages — submit pages and subreddit landings
+    // have no comments by design.
+    const looksLikePostPage = data && data.postTitle && !data.isSubmitPage && !data.isSubredditLanding;
+    const commentsMissing = !data?.allComments || data.allComments.length === 0;
+    if (!looksLikePostPage || !commentsMissing) {
+      _emptyCommentsRetryCount = 0;
+      return;
+    }
+    if (_emptyCommentsRetryCount >= EMPTY_RETRY_DELAYS_MS.length) {
+      _emptyCommentsRetryCount = 0;
+      return;
+    }
+    const delay = EMPTY_RETRY_DELAYS_MS[_emptyCommentsRetryCount];
+    _emptyCommentsRetryCount++;
+    _emptyCommentsRetryTimer = setTimeout(() => {
+      _emptyCommentsRetryTimer = null;
+      readPage({ silent: true }).catch(() => { /* popup closing */ });
+    }, delay);
+  }
+
+  async function readPage({ silent = false } = {}) {
     // Reload = fresh context. Toss the prior results + snapshot so the
     // user isn't staring at stale comments from the previous page after
     // navigating. Only this path clears — popup close alone preserves.
-    clearResultsAndSnapshot();
+    // A silent retry (lazy-comment poll) skips the wipe so we don't blow
+    // away the user's results while they're working.
+    if (!silent) {
+      clearResultsAndSnapshot();
+      clearEmptyCommentsRetry();
+      _emptyCommentsRetryCount = 0;
+    }
     setReadPageState('reading', 'Reading page…');
 
     try {
@@ -1112,15 +1156,18 @@ document.addEventListener("DOMContentLoaded", () => {
       updateQuickReactionsVisibility();
       // Refresh memory indicator if the sub changed via readPage
       refreshMemoryIndicator();
+
+      // Lazy-comment retry: if we got a post but no comments, Reddit's
+      // shreddit elements haven't hydrated yet — silently re-scrape.
+      maybeScheduleCommentsRetry(data);
     } catch (err) {
       setReadPageState('errored', 'Error reading page');
-    } finally {
-      readPageBtn.disabled = false;
     }
   }
 
-  // Wrap the click handler so the spin animation always runs for at
-  // least one full rotation, even when the read finishes in <100ms.
+  // Header refresh button removed — the popup is auto-aware now. It
+  // re-reads on open, on tab activation, and when the active tab's URL
+  // changes. See the listeners further below.
   // Context card swap: read-only display when readPage has page data,
   // input fallback when off-Reddit or page-read hasn't run.
   function renderContextCard(data) {
@@ -1145,15 +1192,22 @@ document.addEventListener("DOMContentLoaded", () => {
   // Initial paint — no data yet means show the input.
   renderContextCard(null);
 
-  readPageBtn?.addEventListener("click", async () => {
-    if (!readPageBtn) return;
-    console.log("[read] click — adding .spinning");
-    readPageBtn.classList.add("spinning");
-    const minSpin = new Promise((r) => setTimeout(r, 700));
-    try { await readPage(); } catch (e) { console.warn("[read] readPage threw:", e); }
-    await minSpin;
-    readPageBtn.classList.remove("spinning");
-    console.log("[read] done — removed .spinning");
+  // Auto-aware: re-run readPage when the user switches to a different
+  // tab while the popup is open, OR when the active tab's URL changes
+  // (Reddit SPA navigations fire onUpdated with changeInfo.url). Both
+  // listeners are scoped to the popup's lifetime — they detach when the
+  // popup closes. Guarded with try/catch so listener teardown during
+  // popup close doesn't throw into the console.
+  chrome.tabs?.onActivated?.addListener(async ({ tabId }) => {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab?.url) await readPage();
+    } catch (_) { /* popup closing or tab gone */ }
+  });
+  chrome.tabs?.onUpdated?.addListener(async (tabId, changeInfo, tab) => {
+    if (!changeInfo.url) return;       // only react when the URL actually changed
+    if (!tab.active) return;           // only the active tab matters for popup state
+    try { await readPage(); } catch (_) { /* popup closing */ }
   });
 
   // ===== Topic peek — collapse the auto-filled topic to a single line so
@@ -3432,7 +3486,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e.key === "r" || e.key === "R") {
       if (!isEditable) {
         e.preventDefault();
-        readPageBtn.click();
+        // The header refresh button is gone — manual re-read is now via R.
+        readPage().catch(() => { /* listener teardown, ignore */ });
       }
       return;
     }

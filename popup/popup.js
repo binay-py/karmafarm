@@ -494,6 +494,7 @@ document.addEventListener("DOMContentLoaded", () => {
           mode: currentMode,
           subreddit: subredditInput.value,
           topic: topicInput.value,
+          userIntent: userIntentInput?.value || "",
           selectedCommentIdx,
           results: lastDisplayedResults,
           // Page identity — the snapshot is per-post. On restore we only
@@ -540,14 +541,14 @@ document.addEventListener("DOMContentLoaded", () => {
       // rendered "Post to Reddit" buttons in place of Reply/Comment.
       if (snap.mode) {
         currentMode = snap.mode;
-        if (snap.mode === "fullpost") {
-          isFullPostMode = true;
-          if (generateBtn) generateBtn.textContent = "Generate Full Post";
-        }
+        if (snap.mode === "fullpost") isFullPostMode = true;
         try { updateQuickReactionsVisibility?.(); } catch (_) {}
+        // Button label flows through updateUserIntentPlaceholder once
+        // results are restored below.
       }
       if (snap.subreddit) subredditInput.value = snap.subreddit;
       if (snap.topic) topicInput.value = snap.topic;
+      if (snap.userIntent && userIntentInput) userIntentInput.value = snap.userIntent;
       if (snap.selectedCommentIdx) selectedCommentIdx = snap.selectedCommentIdx;
 
       // Full lastPageData restore — drives the comments picker + post-
@@ -565,8 +566,13 @@ document.addEventListener("DOMContentLoaded", () => {
       if (Array.isArray(snap.results) && snap.results.length) {
         // displayResults rebuilds the cards (with click handlers) from the
         // raw strings — so restoring a snapshot is the same code path as a
-        // fresh generation.
+        // fresh generation. It also updates the user-intent placeholder
+        // to reflect the "you can refine now" state.
         displayResults(snap.results);
+      } else {
+        // Even without restored results, sync the placeholder so the
+        // textarea matches whatever state we're in after restore.
+        try { updateUserIntentPlaceholder(); } catch (_) {}
       }
     } catch (_) { /* corrupted snapshot — ignore */ }
   }
@@ -596,6 +602,8 @@ document.addEventListener("DOMContentLoaded", () => {
     lastDisplayedResults = null;
     if (resultsList) resultsList.innerHTML = "";
     if (resultsEl) resultsEl.style.display = "none";
+    // No prior results → textarea reverts to the fresh-gen placeholder.
+    if (typeof updateUserIntentPlaceholder === "function") updateUserIntentPlaceholder();
     clearSnapshot().catch(() => {});
   }
 
@@ -1091,8 +1099,9 @@ document.addEventListener("DOMContentLoaded", () => {
         topicInput.placeholder = "What do you want to post about?";
         // Hide comment picker entirely
         commentPicker.style.display = "none";
-        // Update generate button text
-        generateBtn.textContent = "Generate Full Post";
+        // Button label is centralized — defers to updateUserIntentPlaceholder
+        // so "Regenerate" sticks when results already exist on screen.
+        try { updateUserIntentPlaceholder?.(); } catch (_) {}
         // Done — skip comment processing
         setReadPageState(
           'loaded',
@@ -1121,7 +1130,7 @@ document.addEventListener("DOMContentLoaded", () => {
           b.style.opacity = "";
           b.style.pointerEvents = "";
         });
-        generateBtn.textContent = "Generate";
+        try { updateUserIntentPlaceholder?.(); } catch (_) {}
       }
 
       // Smart default mode based on page type. The user opened the popup on
@@ -2267,7 +2276,29 @@ document.addEventListener("DOMContentLoaded", () => {
   const postIdeasRow = document.getElementById("post-ideas-row");
   const postIdeasBtn = document.getElementById("post-ideas-btn");
   const postIdeasRefreshBtn = document.getElementById("post-ideas-refresh-btn");
+  const postIdeasCollapseBtn = document.getElementById("post-ideas-collapse-btn");
   const postIdeasList = document.getElementById("post-ideas-list");
+
+  // Collapse state for the ideas list. Defaults to expanded — the user
+  // explicitly clicked Get post ideas, so showing the cards is the
+  // natural follow-up. The toggle is for users who've seen them and
+  // want to free vertical space while they compose.
+  let _postIdeasCollapsed = false;
+
+  function applyPostIdeasCollapseState() {
+    if (!postIdeasList) return;
+    const hasCards = postIdeasList.children.length > 0;
+    if (!hasCards) {
+      if (postIdeasCollapseBtn) postIdeasCollapseBtn.style.display = "none";
+      return;
+    }
+    if (postIdeasCollapseBtn) {
+      postIdeasCollapseBtn.style.display = "";
+      postIdeasCollapseBtn.textContent = _postIdeasCollapsed ? "▸" : "▾";
+      postIdeasCollapseBtn.title = _postIdeasCollapsed ? "Show ideas" : "Hide ideas";
+    }
+    postIdeasList.style.display = _postIdeasCollapsed ? "none" : "";
+  }
 
   function togglePostIdeasUI(show) {
     if (!postIdeasRow) return;
@@ -2279,6 +2310,7 @@ document.addEventListener("DOMContentLoaded", () => {
         postIdeasList.innerHTML = "";
       }
       if (postIdeasRefreshBtn) postIdeasRefreshBtn.style.display = "none";
+      if (postIdeasCollapseBtn) postIdeasCollapseBtn.style.display = "none";
       return;
     }
     // Entering subreddit-landing mode — if the backend already cached
@@ -2286,6 +2318,11 @@ document.addEventListener("DOMContentLoaded", () => {
     // render them now without an LLM call. Silent on miss.
     autoRenderCachedPostIdeas();
   }
+
+  postIdeasCollapseBtn?.addEventListener("click", () => {
+    _postIdeasCollapsed = !_postIdeasCollapsed;
+    applyPostIdeasCollapseState();
+  });
 
   async function autoRenderCachedPostIdeas() {
     try {
@@ -2342,8 +2379,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
       postIdeasList.appendChild(card);
     });
-    postIdeasList.style.display = "";
     if (postIdeasRefreshBtn) postIdeasRefreshBtn.style.display = "";
+    // A fresh render means the user just got results — auto-expand so
+    // they see the ideas. Sync visibility + collapse-button state.
+    _postIdeasCollapsed = false;
+    applyPostIdeasCollapseState();
   }
 
   function setPostIdeasFetching(isFetching, label) {
@@ -2387,7 +2427,44 @@ document.addEventListener("DOMContentLoaded", () => {
   postIdeasRefreshBtn?.addEventListener("click", () => fetchPostIdeas({ force: true }));
 
   // ===== Generate =====
-  generateBtn?.addEventListener("click", () => doGenerate());
+  // The same button does both fresh-generate and refine-existing. After
+  // the first generation the textarea doubles as a refinement steer:
+  // if the user types in it AND we have prior results, the click runs
+  // a refinement pass (prior output + new instruction → revised result).
+  // Empty textarea after first gen = re-roll with the same params.
+  generateBtn?.addEventListener("click", () => {
+    const haveResults = Array.isArray(lastDisplayedResults) && lastDisplayedResults.length > 0;
+    const intent = (userIntentInput?.value || "").trim();
+    if (haveResults && intent) {
+      doGenerate(intent);
+    } else {
+      doGenerate();
+    }
+  });
+
+  // After a successful generation lands, the textarea becomes the
+  // refinement steer for the next click + the button label flips to
+  // "Regenerate". Single helper so every callsite that touches popup
+  // state (readPage, displayResults, restoreState, clearResults) gets
+  // a consistent UI without each one having to know all the rules.
+  function updateUserIntentPlaceholder() {
+    const haveResults = Array.isArray(lastDisplayedResults) && lastDisplayedResults.length > 0;
+    if (userIntentInput) {
+      userIntentInput.placeholder = haveResults
+        ? "Add refinement (e.g. make it shorter, more snarky) — or leave empty to re-roll"
+        : "Your idea / angle / hot take (optional — leave empty to let the AI infer)";
+    }
+    if (generateBtn) {
+      // "Regenerate" once we have results, regardless of mode. Without
+      // results, fullpost mode wants "Generate Full Post"; everything
+      // else just "Generate". readPage used to force the fullpost label
+      // unconditionally, clobbering the post-result "Regenerate" — this
+      // helper keeps them in sync.
+      if (haveResults) generateBtn.textContent = "Regenerate";
+      else if (isFullPostMode) generateBtn.textContent = "Generate Full Post";
+      else generateBtn.textContent = "Generate";
+    }
+  }
 
   async function doGenerate(refinement) {
     const subreddit = subredditInput.value.trim();
@@ -2502,9 +2579,27 @@ document.addEventListener("DOMContentLoaded", () => {
       topic += "\n\n[SUBREDDIT RULES TO FOLLOW]: " + rules;
     }
 
-    // Inject refinement
+    // Inject refinement + prior output when this is a refine-pass.
+    // The LLM gets the previous result as context AND the user's
+    // instruction on how to tweak it. buildPrompt picks the REFINEMENT
+    // marker out via regex and weights it heavily.
     if (refinement) {
       topic += "\n\n[REFINEMENT]: " + refinement;
+      if (Array.isArray(lastDisplayedResults) && lastDisplayedResults.length) {
+        const priorStr = lastDisplayedResults
+          .map((r) => {
+            if (typeof r === "string") return r;
+            if (r && typeof r === "object") {
+              if (r._isFullPost) return `TITLE: ${r.title || ""}\nBODY: ${r.body || ""}`;
+              if (r.body) return r.body;
+            }
+            return "";
+          })
+          .filter(Boolean)
+          .join("\n---\n")
+          .slice(0, 2000);
+        if (priorStr) topic += "\n\n[PRIOR OUTPUT — refine this]:\n" + priorStr;
+      }
     }
 
     hideError();
@@ -2712,6 +2807,9 @@ document.addEventListener("DOMContentLoaded", () => {
     // restore. We snapshot at the end of this function (after rendering)
     // so external-link clicks AND natural popup-close paths both work.
     lastDisplayedResults = results;
+    // After results render, the user-intent textarea becomes the
+    // refinement steer for the next click. Reflect that in the placeholder.
+    updateUserIntentPlaceholder();
 
     // Dispatch fullpost results to dedicated renderer
     if (results.length === 1 && results[0]?._isFullPost) {

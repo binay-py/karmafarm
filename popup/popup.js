@@ -3209,12 +3209,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const toggleBtn = document.createElement("button");
     toggleBtn.className = "sm-toggle";
-    const collapsed = _subMemoryCollapsed.has(sub);
+    const collapsed = !_subMemoryExpanded.has(sub);
     toggleBtn.textContent = collapsed ? "▸" : "▾";
     toggleBtn.title = collapsed ? "Expand" : "Collapse";
     toggleBtn.addEventListener("click", () => {
-      if (_subMemoryCollapsed.has(sub)) _subMemoryCollapsed.delete(sub);
-      else _subMemoryCollapsed.add(sub);
+      if (_subMemoryExpanded.has(sub)) _subMemoryExpanded.delete(sub);
+      else _subMemoryExpanded.add(sub);
       renderSubMemoryCards();
     });
     head.appendChild(toggleBtn);
@@ -3298,7 +3298,7 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         await chrome.runtime.sendMessage({ type: "memoryClearSub", sub });
         showToast("Cleared memory for r/" + sub);
-        _subMemoryCollapsed.delete(sub);
+        _subMemoryExpanded.delete(sub);
         renderSubMemoryCards();
         refreshMemoryIndicator();
       } catch (_) {}

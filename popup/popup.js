@@ -2134,7 +2134,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // the popup opens; user can override by clicking another chip).
     const personaId = pickedPersonaId || "";
     // Mood applies to any mode that exposes the stance picker (comment + fullpost).
-    const reaction = moodRequired ? selectedReaction : null;
+    const reaction = stanceRequired ? selectedReaction : null;
 
     // Store params for regenerate. Save the FULL composed topic (intent +
     // page context) so regenerate produces consistent output even if the

@@ -459,11 +459,30 @@ document.addEventListener("DOMContentLoaded", () => {
   const STATE_STORAGE_KEY = "kf_popup_session_state";
   const STATE_TTL_MS = 30 * 60 * 1000;
 
+  // Normalise a Reddit post URL to its post-id-keyed path so /comments/
+  // permalinks with different query strings or comment fragments are
+  // treated as the same post. Subreddit listings collapse to /r/<sub>/.
+  function postKeyForUrl(url) {
+    if (!url) return "";
+    try {
+      const u = new URL(url);
+      const m = u.pathname.match(/\/r\/[^/]+\/comments\/([a-z0-9]+)/i);
+      if (m) return m[0]; // e.g. /r/saasdevelopers/comments/1tbzrvu
+      const sub = u.pathname.match(/\/r\/[^/]+\/?/i);
+      return sub ? sub[0] : u.pathname;
+    } catch (_) { return url; }
+  }
+
   async function snapshotState() {
     // Prefer session storage (auto-clears with the browser); fall back to
     // local if the runtime doesn't expose session.
     const store = chrome.storage.session || chrome.storage.local;
     try {
+      let pageUrl = "";
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        pageUrl = tab?.url || "";
+      } catch (_) {}
       await store.set({
         [STATE_STORAGE_KEY]: {
           ts: Date.now(),
@@ -472,12 +491,15 @@ document.addEventListener("DOMContentLoaded", () => {
           topic: topicInput.value,
           selectedCommentIdx,
           results: lastDisplayedResults,
-          // Persist the bits of lastPageData that drive button-label
-          // choice in displayResults so the SAME buttons re-render on
-          // restore. Without this, restored comment-mode results were
-          // showing "Post to Reddit" instead of Reply/Comment because
-          // displayResults couldn't tell it was a comment-on-post case.
-          hasPostTitle: !!lastPageData?.postTitle,
+          // Page identity — the snapshot is per-post. On restore we only
+          // restore if the user reopens the popup on the same post; a
+          // different post gets a fresh slate until they hit Reload.
+          pageUrl,
+          pageKey: postKeyForUrl(pageUrl),
+          // Full lastPageData — including allComments — so the comment
+          // picker repopulates without a fresh readPage. Strips DOM refs
+          // implicitly (lastPageData is all plain data from content.js).
+          pageData: lastPageData,
         }
       });
     } catch (_) { /* storage quota or unavailable — fail silent */ }
@@ -495,6 +517,18 @@ document.addEventListener("DOMContentLoaded", () => {
       const snap = got[STATE_STORAGE_KEY];
       if (!snap || !snap.ts || Date.now() - snap.ts > STATE_TTL_MS) return;
 
+      // Per-post snapshot: only restore if the current tab is on the same
+      // post the snapshot was taken on. Different post (or no tab info) →
+      // skip restore, let readPage repopulate from scratch.
+      let currentUrl = "";
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        currentUrl = tab?.url || "";
+      } catch (_) {}
+      if (snap.pageKey && postKeyForUrl(currentUrl) !== snap.pageKey) {
+        return;
+      }
+
       // Set mode directly — the old "click the mode-bar button" path is
       // dead since the mode bar was removed. Without this, currentMode
       // stayed at the default ("titles") on restore and displayResults
@@ -511,12 +545,15 @@ document.addEventListener("DOMContentLoaded", () => {
       if (snap.topic) topicInput.value = snap.topic;
       if (snap.selectedCommentIdx) selectedCommentIdx = snap.selectedCommentIdx;
 
-      // Reconstruct a minimal lastPageData stub so displayResults sees
-      // postTitle truthy for the Comment-on-post branch. The real
-      // lastPageData (with full comments etc.) gets repopulated when the
-      // user hits Reload — until then this stub is enough to render the
-      // correct primary button on each card.
-      if (snap.hasPostTitle && !lastPageData) {
+      // Full lastPageData restore — drives the comments picker + post-
+      // context buttons. Falls back to a minimal stub for older snapshots
+      // that didn't persist pageData.
+      if (snap.pageData) {
+        lastPageData = snap.pageData;
+        isUserOP = !!(snap.pageData.loggedInUser && snap.pageData.opUsername &&
+                      snap.pageData.loggedInUser === snap.pageData.opUsername);
+        renderCommentsFromPageData(snap.pageData);
+      } else if (snap.hasPostTitle && !lastPageData) {
         lastPageData = { postTitle: "(restored)" };
       }
 
@@ -1043,50 +1080,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // Auto-detect OP: if logged-in user matches post author
       isUserOP = !!(data.loggedInUser && data.opUsername && data.loggedInUser === data.opUsername);
 
-      selectedCommentIdx = "";
-      commentsExpanded = false;
-      if (commentClearBtn) commentClearBtn.style.display = "none";
-      commentListEl.innerHTML = "";
-
-      if (data.allComments && data.allComments.length > 0) {
-        const total = data.allComments.length;
-        commentCountEl.textContent = total;
-
-        data.allComments.forEach((c, i) => {
-          const item = createCommentCard(c, i);
-          if (i >= INITIAL_VISIBLE) item.style.display = "none";
-          commentListEl.appendChild(item);
-        });
-
-        if (total > INITIAL_VISIBLE) {
-          commentShowMore.textContent = "Show all " + total + " comments";
-          commentShowMore.style.display = "block";
-          commentListEl.classList.add("collapsed");
-        } else {
-          commentShowMore.style.display = "none";
-          commentListEl.classList.remove("collapsed");
-        }
-
-        commentPicker.style.display = "block";
-
-        if (data.isCommentPermalink && data.focusedComment) {
-          const matchIdx = data.allComments.findIndex((c) => c.text === data.focusedComment);
-          if (matchIdx !== -1) {
-            const targetItem = commentListEl.querySelector(`[data-idx="${matchIdx}"]`);
-            if (targetItem) {
-              targetItem.classList.add("selected");
-              targetItem.style.display = "";
-              selectedCommentIdx = matchIdx.toString();
-              commentClearBtn.style.display = "inline";
-            }
-          }
-        }
-      } else {
-        commentPicker.style.display = "none";
-        commentCountEl.textContent = "0";
-        commentListEl.innerHTML = "";
-        commentShowMore.style.display = "none";
-      }
+      renderCommentsFromPageData(data);
 
       // Comment mode only makes sense when there's actually a comment thread
       // on the page. On subreddit listings, submit pages, search results,
@@ -1368,6 +1362,56 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
     updateQuickReactionsVisibility();
+  }
+
+  // Render the comments list from a scraped/restored lastPageData. Used by
+  // readPage (fresh data) AND restoreState (data from a prior snapshot)
+  // so both paths produce the same comment-picker UI.
+  function renderCommentsFromPageData(data) {
+    selectedCommentIdx = "";
+    commentsExpanded = false;
+    if (commentClearBtn) commentClearBtn.style.display = "none";
+    commentListEl.innerHTML = "";
+
+    if (data.allComments && data.allComments.length > 0) {
+      const total = data.allComments.length;
+      commentCountEl.textContent = total;
+
+      data.allComments.forEach((c, i) => {
+        const item = createCommentCard(c, i);
+        if (i >= INITIAL_VISIBLE) item.style.display = "none";
+        commentListEl.appendChild(item);
+      });
+
+      if (total > INITIAL_VISIBLE) {
+        commentShowMore.textContent = "Show all " + total + " comments";
+        commentShowMore.style.display = "block";
+        commentListEl.classList.add("collapsed");
+      } else {
+        commentShowMore.style.display = "none";
+        commentListEl.classList.remove("collapsed");
+      }
+
+      commentPicker.style.display = "block";
+
+      if (data.isCommentPermalink && data.focusedComment) {
+        const matchIdx = data.allComments.findIndex((c) => c.text === data.focusedComment);
+        if (matchIdx !== -1) {
+          const targetItem = commentListEl.querySelector(`[data-idx="${matchIdx}"]`);
+          if (targetItem) {
+            targetItem.classList.add("selected");
+            targetItem.style.display = "";
+            selectedCommentIdx = matchIdx.toString();
+            commentClearBtn.style.display = "inline";
+          }
+        }
+      }
+    } else {
+      commentPicker.style.display = "none";
+      commentCountEl.textContent = "0";
+      commentListEl.innerHTML = "";
+      commentShowMore.style.display = "none";
+    }
   }
 
   // ===== Create Comment Card =====

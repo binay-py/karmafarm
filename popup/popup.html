@@ -112,12 +112,16 @@
       <select id="persona-select" title="Voice / persona"></select>
       <button id="persona-show-others" type="button" class="persona-show-others" style="display:none;">+ other personas</button>
       <div id="persona-desc" class="persona-desc"></div>
-      <div id="persona-mood-label" class="persona-mood-label" style="display:none;">Mood</div>
-      <select id="persona-style-select" title="Mood / stance" data-placeholder="Pick a mood…"></select>
+
+      <div id="persona-stance-label-row" class="field-label" style="display:none;">
+        <span class="field-label-text">Stance</span>
+        <span id="persona-stance-count-badge" class="field-label-count">0</span>
+      </div>
+      <select id="persona-style-select" title="Stance" data-placeholder="Pick a stance…"></select>
       <div id="persona-style-desc" class="persona-style-desc"></div>
 
       <!-- Promote-my-thing toggle. Off by default — when on, the project
-           picker + promo-style picker appear below. Voice still comes
+           picker + pitch-style picker appear below. Voice still comes
            from the persona above; this just layers a "pitch this project"
            intent on top of the base generation. -->
       <label id="promote-toggle-row" class="promote-toggle-row">
@@ -126,9 +130,17 @@
       </label>
       <div id="promote-options" class="promote-options" style="display:none;">
         <div id="persona-project-row" class="persona-project-row">
+          <div class="field-label">
+            <span class="field-label-text">Project</span>
+            <span id="project-count-badge" class="field-label-count">0</span>
+          </div>
           <select id="persona-project-picker" title="Project to promote"></select>
         </div>
-        <select id="promo-style-select" title="Promo style" data-placeholder="Pick a promo style…">
+        <div class="field-label">
+          <span class="field-label-text">Pitch style</span>
+          <span class="field-label-count">4</span>
+        </div>
+        <select id="promo-style-select" title="Pitch style" data-placeholder="Pick a pitch style…">
           <option value="subtle">Subtle — mention casually, no URL</option>
           <option value="story">Story — first-person narrative</option>
           <option value="direct">Direct — explicit, includes URL</option>

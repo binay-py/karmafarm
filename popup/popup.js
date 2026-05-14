@@ -1766,6 +1766,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const ids = Object.keys(projects).sort((a, b) =>
       (projects[b].updatedAt || 0) - (projects[a].updatedAt || 0)
     );
+    // Project count badge under the "Project" label.
+    const projectCountBadge = document.getElementById("project-count-badge");
+    if (projectCountBadge) projectCountBadge.textContent = String(ids.length);
     if (personaProjectPicker) {
       personaProjectPicker.innerHTML = "";
       if (ids.length === 0) {
@@ -1808,10 +1811,11 @@ document.addEventListener("DOMContentLoaded", () => {
     _stylesByIndex = [];
     personaStyleSelectEl.innerHTML = "";
     if (personaStyleDescEl) personaStyleDescEl.textContent = "";
-    // Mood label + dropdown disappear in lockstep — both belong to the
+    // Stance label + dropdown disappear in lockstep — both belong to the
     // same logical row, both hide when no persona is picked.
-    const moodLabel = document.getElementById("persona-mood-label");
-    if (moodLabel) moodLabel.style.display = pickedPersonaId ? "" : "none";
+    const stanceLabelRow = document.getElementById("persona-stance-label-row");
+    const stanceCountBadge = document.getElementById("persona-stance-count-badge");
+    if (stanceLabelRow) stanceLabelRow.style.display = pickedPersonaId ? "" : "none";
     const wrap = personaStyleSelectEl.closest(".kf-select-wrap");
     if (wrap) wrap.style.display = pickedPersonaId ? "" : "none";
     if (!pickedPersonaId) return;
@@ -1826,6 +1830,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!Array.isArray(persona.styles) || persona.styles.length !== 4) {
         if (personaStyleDescEl) {
           const has = Array.isArray(persona.styles) ? persona.styles.length : 0;
+          if (stanceCountBadge) stanceCountBadge.textContent = String(has);
           personaStyleDescEl.textContent =
             `"${persona.name}" has ${has} usable stance${has === 1 ? "" : "s"} (need 4). Re-run Suggest — the suggester now generates richer directives.`;
         }
@@ -1833,14 +1838,15 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
       _stylesByIndex = persona.styles;
-      // Only real moods go in the option set. The "Pick a mood…" hint is
+      if (stanceCountBadge) stanceCountBadge.textContent = String(persona.styles.length);
+      // Only real stances go in the option set. The "Pick a stance…" hint is
       // surfaced by the kf-select trigger's placeholder attribute (set via
       // data-placeholder on the underlying select), not as a clickable
       // option — picking a placeholder would fire generation on stance 0.
       persona.styles.forEach((s, i) => {
         const opt = document.createElement("option");
         opt.value = String(i);
-        opt.textContent = s.name || `Mood ${i + 1}`;
+        opt.textContent = s.name || `Stance ${i + 1}`;
         personaStyleSelectEl.appendChild(opt);
       });
       // Force unselected state so the trigger shows the placeholder text
@@ -2007,13 +2013,11 @@ document.addEventListener("DOMContentLoaded", () => {
       showError("Pick a persona first — that's the voice for the generation.");
       return;
     }
-    // Mood is the persona's stance for THIS generation. It's shown
-    // whenever a persona is picked (any mode that surfaces #quick-reactions:
-    // comment + fullpost). Required so the LLM has a specific reply
-    // directive, not just a generic voice.
-    const moodRequired = currentMode === "comment" || currentMode === "fullpost";
-    if (moodRequired && !selectedReaction) {
-      showError("Pick a mood — it's the persona's stance for this reply.");
+    // Stance is the persona's specific directive for THIS generation.
+    // Required whenever the picker is visible (comment + fullpost modes).
+    const stanceRequired = currentMode === "comment" || currentMode === "fullpost";
+    if (stanceRequired && !selectedReaction) {
+      showError("Pick a stance — it's the persona's directive for this reply.");
       return;
     }
 

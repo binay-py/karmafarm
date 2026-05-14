@@ -91,18 +91,14 @@ export const TONE_INSTRUCTIONS = {
 };
 
 // ============================================================
-// Voice + anti-AI rules — split into two concerns
+// Anti-AI rules — universal LLM-tell catches
 // ============================================================
 //
-// ANTI_AI_RULES is universal infrastructure — always included regardless
-// of persona, profile, or mode. It encodes the LLM tells that get flagged
-// instantly by readers (em dashes, "Not X but Y", corporate vocab, etc.)
-// and the positive writing principles that defeat them.
-//
-// DEFAULT_VOICE is the baseline Reddit voice (casual gen-z/millennial
-// slang) — used when no persona is picked. A picked persona's voice
-// description takes over and DEFAULT_VOICE is suppressed to avoid the
-// stacked-voice contradiction (persona "Pitcher" + slang dump = mess).
+// ANTI_AI_RULES is the universal infrastructure floor — always injected
+// regardless of persona, profile, or mode. It encodes the format-level
+// LLM tells (em dashes, "Not X but Y", corporate vocab, etc.) that get
+// flagged instantly by readers. The persona's own `voice` field handles
+// register / slang / casing — orthogonal concerns, never duplicated here.
 
 export const ANTI_AI_RULES = [
   "ANTI-AI RULES:",
@@ -124,58 +120,6 @@ export const ANTI_AI_RULES = [
   "- vary sentence length — mix tight and loose",
   "- be opinionated, react emotionally, don't hedge",
 ].join("\n");
-
-// Gen-z slang register — only injected when persona.age <= 30. Older
-// personas keep a casual register (lowercase + fragments) without the
-// slang vocab. Picked via voiceBlockForPersona().
-export const DEFAULT_VOICE = [
-  "VOICE (gen-z casual Reddit register):",
-  "- Write like a gen z / young millennial redditor typing on their phone.",
-  "- Use slang naturally where it fits: fr, ngl, lowkey, highkey, imo, bruh, deadass, tbh, lol, lmao, based, mid, W, L, vibe, bet, sus, ratio.",
-  "- Lowercase by default. Capitalize only for emphasis.",
-  "- Sentence fragments are fine: \"honestly same.\" \"bro what.\" \"not even close lol\".",
-  "- Skip periods at sentence ends sometimes.",
-  "- Light swearing OK (hell, damn, wtf, bs) if the subreddit vibes with it.",
-  "- Match the subreddit's culture.",
-].join("\n");
-
-// Mid-age register (31-45): casual but without the heavy gen-z slang.
-export const CASUAL_VOICE = [
-  "VOICE (casual Reddit register):",
-  "- Conversational tone, lowercase fine.",
-  "- Sentence fragments OK. Contractions normal.",
-  "- No gen-z slang (skip fr/ngl/lowkey/etc).",
-  "- Match the subreddit's culture.",
-].join("\n");
-
-/** Pick the right voice register block based on persona.age. Older
- *  personas don't need a slang dump — they already have voice rules in
- *  their own description/quirks. ANTI_AI_RULES is applied universally
- *  elsewhere, so this is just the OPTIONAL register layer.
- *
- *  Rules:
- *    age max ≤ 30  → gen-z slang block (DEFAULT_VOICE)
- *    31-45         → casual register, no slang (CASUAL_VOICE)
- *    > 45 or no age → no register block at all (ANTI_AI_RULES only)
- *
- *  When a persona is picked, this CAN be suppressed entirely by passing
- *  hasPersona=true — the persona's quirks describe the voice. Useful
- *  when the persona is highly specific and we want it to dominate.
- */
-export function voiceBlockForPersona(persona) {
-  const ageStr = persona?.age || "";
-  const nums = ageStr.match(/\d+/g) || [];
-  const maxAge = nums.length ? Math.max(...nums.map(Number)) : null;
-  if (maxAge === null) return "";   // no age → no register injection
-  if (maxAge <= 30) return DEFAULT_VOICE;
-  if (maxAge <= 45) return CASUAL_VOICE;
-  return ""; // mature voice — only ANTI_AI_RULES applies
-}
-
-// Legacy alias for callers that still import HUMAN_VOICE_RULES — composed
-// from the two new constants so behavior matches the old block. Will be
-// removed once all callers move to ANTI_AI_RULES + DEFAULT_VOICE.
-export const HUMAN_VOICE_RULES = ANTI_AI_RULES + "\n\n" + DEFAULT_VOICE;
 
 // ============================================================
 // Promote-style guides — selected via promoStyle dropdown
@@ -401,15 +345,12 @@ export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, vir
   const extras = toneBlock + personaBlock + reactionBlock + refineBlock + analysisBlock;
 
   // Voice authority hierarchy:
-  //   ANTI_AI_RULES — always on (universal anti-AI floor)
-  //   Register block — selected by persona age (gen-z / casual / none)
-  // When a persona is picked, its quirks describe the voice mechanics,
-  // so the register block is suppressed entirely. When no persona, fall
-  // back to gen-z register (the historic default).
-  const register = persona ? voiceBlockForPersona(persona) : DEFAULT_VOICE;
-  const voiceBlock = register
-    ? ANTI_AI_RULES + "\n\n" + register
-    : ANTI_AI_RULES;
+  //   ANTI_AI_RULES — universal format-tell catches (em dashes, corporate verbs)
+  //   persona.voice — register / slang / casing, written by the suggester
+  //                   at persona-creation time based on the persona's age
+  //                   + the actual sub culture mined from real comments.
+  // The persona is required (handleGenerate gates on persona + persona.voice).
+  const voiceBlock = ANTI_AI_RULES + "\n\n" + (persona?.voice || "");
 
   if (mode === "fullpost") {
     const flairsMatch = topicNoAnalysis.match(/\[AVAILABLE FLAIRS\]:\s*(.+)/);
@@ -723,9 +664,9 @@ export async function handleGenerate({ subreddit, topic, mode, tone, personaId, 
     }
 
     // Persona is REQUIRED. Voice authority comes from the picked persona —
-    // without it the generation has no voice signal and would fall back to
-    // generic DEFAULT_VOICE, which is the kind of silent fallback we
-    // explicitly forbid. Reject the call so the UI surfaces the gap.
+    // its `voice` field is the SINGLE source of register/slang/casing
+    // rules, written by the suggester at creation time. No persona, no
+    // voice, no fallback — surface the gap.
     if (!personaId) {
       return { error: "Pick a persona before generating.", noPersona: true };
     }
@@ -733,6 +674,15 @@ export async function handleGenerate({ subreddit, topic, mode, tone, personaId, 
     const persona = personas.find((p) => p.id === personaId) || null;
     if (!persona) {
       return { error: "Selected persona not found. Pick another and try again.", noPersona: true };
+    }
+    if (!persona.voice || !String(persona.voice).trim()) {
+      // Old-schema persona saved before the voice field existed. Force a
+      // regenerate-suggest pass instead of silently picking a default
+      // register — that's exactly the silent fallback this rule forbids.
+      return {
+        error: `Persona "${persona.name}" has no voice block. Re-run "Suggest personas" to refresh it.`,
+        noPersonaVoice: true,
+      };
     }
     // Mood (reaction directive) is required for modes that surface the
     // persona stance picker — comment + fullpost. Without it the persona
@@ -947,7 +897,7 @@ export async function handleAiImprove({ text, subreddit }) {
       text,
       `"""`,
       "",
-      HUMAN_VOICE_RULES,
+      ANTI_AI_RULES,
       "",
       "Improve this text to sound more natural, engaging, and human-like while keeping the core message the same.",
       "Make it sound like a real redditor wrote it. Fix any AI-sounding phrases.",
@@ -986,189 +936,178 @@ function descriptionLeaksCorporateDiction(desc) {
   return CORPORATE_DICTION.some((w) => s.includes(w));
 }
 
-export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
+/** Pick the best, worst, and middle post from a sub via Reddit's top/week
+ *  endpoint. Best = top[0]. Worst = bottom of the top-N pull (lowest-scoring
+ *  item that still made it onto top/week — "this didn't land but isn't
+ *  divisive"). Middle = the middle index. Returns up to 3 listings,
+ *  fewer if the sub didn't return enough. */
+async function fetchTierPosts(sub) {
+  const top = await fetchSubredditPosts(sub, { sort: "top", limit: 15, timeFilter: "week" });
+  if (!top || top.length === 0) return [];
+  if (top.length === 1) return [{ tier: "BEST", listing: top[0] }];
+  if (top.length === 2) return [
+    { tier: "BEST", listing: top[0] },
+    { tier: "WORST", listing: top[top.length - 1] },
+  ];
+  const mid = Math.floor(top.length / 2);
+  return [
+    { tier: "BEST",  listing: top[0] },
+    { tier: "MID",   listing: top[mid] },
+    { tier: "WORST", listing: top[top.length - 1] },
+  ];
+}
+
+export async function handlePersonasSuggestFromMemory({ currentPost, currentSub } = {}) {
   if (!(await pickProviderForTask("generate"))) {
     return { ok: false, error: "Add an AI provider first." };
   }
 
-  const { [SUB_PROFILES_KEY]: profiles = {} } =
-    await chrome.storage.local.get(SUB_PROFILES_KEY);
-
-  // Pick top 3 subs by most-recently-studied — fresh data wins. We mine
-  // raw comments from 2 of them; the rest just contribute fingerprint
-  // context to the prompt without extra network cost.
-  const subs = Object.values(profiles)
-    .sort((a, b) => (b.lastStudiedAt || 0) - (a.lastStudiedAt || 0))
-    .slice(0, 3);
-
-  // No sub memory yet, BUT we might still be on a Reddit post — in
-  // which case current-page comments alone are enough to suggest at
-  // least one persona. So only hard-fail when we have nothing at all.
-  const haveCurrentPost = !!(currentPost && Array.isArray(currentPost.comments) && currentPost.comments.length);
-  if (subs.length === 0 && !haveCurrentPost) {
-    return { ok: false, error: "No sub memory yet, and not on a Reddit post. Visit a Reddit sub or open a thread first." };
+  // Resolve the single source sub. Priority: explicit currentSub arg →
+  // currentPost.sub → most-recently-studied sub. No fallback to "any sub" —
+  // each persona is bound to ONE sub by design.
+  let sub = (currentSub || currentPost?.sub || "").replace(/^r\//, "").toLowerCase();
+  let subProfile = null;
+  if (!sub) {
+    const { [SUB_PROFILES_KEY]: profiles = {} } = await chrome.storage.local.get(SUB_PROFILES_KEY);
+    const ranked = Object.values(profiles).sort((a, b) => (b.lastStudiedAt || 0) - (a.lastStudiedAt || 0));
+    sub = ranked[0]?.sub || "";
+    subProfile = ranked[0] || null;
+  } else {
+    subProfile = await getSubProfile(sub);
+  }
+  if (!sub) {
+    return { ok: false, error: "No subreddit context. Visit a Reddit sub or thread first." };
   }
 
-  // Mine real Reddit voices via reddit-api.js. For each of the top 2
-  // subs by recency, fetch 2 hot posts and pull a diversity sample of
-  // their threads (HIGH/MIDDLE/LOW). Bucket by PROMO_REGEX so general
-  // vs promote personas come from comments that actually match each kind.
-  const promoSamples   = [];
-  const generalSamples = [];
-
-  function pushSample(bucket, sub, postTitle, comments) {
-    if (!comments.length) return;
-    bucket.push({ sub, postTitle, comments });
+  // Mine the three tier posts (best / mid / worst from top-of-week).
+  let tierPosts;
+  try {
+    tierPosts = await fetchTierPosts(sub);
+  } catch (e) {
+    return { ok: false, error: "Couldn't fetch posts for r/" + sub + ": " + (e?.message || e) };
+  }
+  if (!tierPosts.length) {
+    return { ok: false, error: "r/" + sub + " returned no posts to mine." };
   }
 
-  let mined = 0;
-  for (const s of subs.slice(0, 2)) {
-    let listings;
+  // For each tier post: fetch the thread and pull 3 high / 2 mid / 3 low
+  // comments. Bucket by promo regex so general vs promote personas come
+  // from comments that actually match each kind.
+  const tierBlocks = [];     // per-post sample blocks for the prompt
+  const promoComments = [];  // flat list across all tiers (for promo personas)
+  for (const tp of tierPosts) {
+    let post, comments;
     try {
-      listings = await fetchSubredditPosts(s.sub, { sort: "hot", limit: 2 });
+      ({ post, comments } = await fetchPost(sub, tp.listing.postId));
     } catch (e) {
-      console.warn("[suggest] fetchSubredditPosts failed for", s.sub, e?.message || e);
+      console.warn("[suggest] fetchPost failed for", tp.listing.postId, e?.message || e);
       continue;
     }
-    for (const listing of (listings || [])) {
-      let post, comments;
-      try {
-        ({ post, comments } = await fetchPost(s.sub, listing.postId));
-      } catch (e) {
-        console.warn("[suggest] fetchPost failed for", listing.postId, e?.message || e);
-        continue;
-      }
-      const sampled = sampleCommentsByScore(comments, { hi: 4, mid: 2, lo: 0 });
-      if (!sampled.length) continue;
-      mined += sampled.length;
-      const promo   = sampled.filter((c) => looksLikePromotion(c.body));
-      const general = sampled.filter((c) => !looksLikePromotion(c.body));
-      pushSample(promoSamples,   s.sub, post.title, promo);
-      pushSample(generalSamples, s.sub, post.title, general);
+    const sampled = sampleCommentsByScore(comments, { hi: 3, mid: 2, lo: 3 });
+    if (!sampled.length) continue;
+    const lines = sampled.map((c) => {
+      const bucket = (c.bucket || "MID").padEnd(4, " ");
+      const body = String(c.body || "").replace(/\s+/g, " ").slice(0, 320);
+      return `  [${bucket} ${c.score || 0}↑] u/${c.author || "?"}: ${body}`;
+    }).join("\n");
+    tierBlocks.push(
+      `=== ${tp.tier} POST: "${(post?.title || "").slice(0, 120)}" (${tp.listing.score || 0}↑) ===\n${lines}`
+    );
+    for (const c of sampled) {
+      if (looksLikePromotion(c.body)) promoComments.push(c);
     }
   }
-  console.log("[suggest] mined", mined, "real comments from", subs.slice(0, 2).map(s => s.sub).join(", "));
 
-  if (haveCurrentPost) {
-    const cur = currentPost.comments.slice(0, 8).map((c) => ({
-      author: c.author || "?",
-      body: String(c.text || c.body || "").slice(0, 600),
-      score: c.score || 0,
-    }));
-    pushSample(promoSamples,   currentPost.sub || "", currentPost.title || "(this thread)", cur.filter((c) => looksLikePromotion(c.body)));
-    pushSample(generalSamples, currentPost.sub || "", currentPost.title || "(this thread)", cur.filter((c) => !looksLikePromotion(c.body)));
+  if (tierBlocks.length === 0) {
+    return { ok: false, error: "Couldn't mine comments from r/" + sub + " posts." };
   }
 
-  // Cap each bucket to ~6 comments total to keep the prompt manageable.
-  function capBucket(bucket, max) {
-    let count = 0;
-    return bucket
-      .map((s) => {
-        if (count >= max) return null;
-        const room = max - count;
-        const slice = s.comments.slice(0, room);
-        count += slice.length;
-        return { ...s, comments: slice };
-      })
-      .filter(Boolean);
-  }
-  const promoCapped   = capBucket(promoSamples, 6);
-  const generalCapped = capBucket(generalSamples, 6);
-
-  const fingerprint = subs.map((s) => {
-    const ws = s.writingStyle || {};
-    const works = [...(s.whatWorksForComments || []), ...(s.whatWorks || [])]
+  // Sub fingerprint from the prior study (if any). Helps the LLM anchor
+  // age + slang routing in real culture instead of guessing.
+  let fingerprint = "(not studied yet)";
+  if (subProfile) {
+    const ws = subProfile.writingStyle || {};
+    const works = [...(subProfile.whatWorksForComments || []), ...(subProfile.whatWorks || [])]
       .slice(0, 3).map((w) => w.pattern).filter(Boolean);
-    const openers = (s.openerPatterns || []).slice(0, 3);
-    return [
-      `=== r/${s.sub} (studied ${s.studiedPostCount || 0} posts) ===`,
+    const openers = (subProfile.openerPatterns || []).slice(0, 3);
+    fingerprint = [
       ws.tone?.length ? `Tone: ${ws.tone.join(", ")}` : "",
       ws.voice ? `Voice: ${ws.voice}` : "",
       works.length ? `What works: ${works.join(" · ")}` : "",
       openers.length ? `Openers: ${openers.join(" · ")}` : "",
-    ].filter(Boolean).join("\n");
-  }).join("\n\n");
-
-  function fmtBucket(label, buckets) {
-    if (buckets.length === 0) return `${label}\n(none found)`;
-    const blocks = buckets.map((s) => {
-      const lines = s.comments.map((c) =>
-        `  · u/${c.author} (${c.score}↑): ${String(c.body || "").replace(/\s+/g, " ").slice(0, 320)}`
-      ).join("\n");
-      return `r/${s.sub} — "${(s.postTitle || "").slice(0, 100)}":\n${lines}`;
-    }).join("\n\n");
-    return `${label}\n${blocks}`;
+    ].filter(Boolean).join("\n") || "(studied but minimal signal)";
   }
 
-  // Anti-AI / anti-corporate guardrails baked in. The personas drive the
-  // generator's voice, so their descriptions/quirks MUST themselves match
-  // the casual Reddit register the anti-AI block enforces downstream —
-  // otherwise the persona contradicts the rules and the LLM gets confused.
+  // Build the prompt. The LLM gets 3 tier-anchored samples and produces
+  // exactly 3 personas — one per tier — each with a SELF-CONTAINED voice
+  // block tailored to the persona's age + this sub's culture. The voice
+  // block replaces the old runtime register constants.
   const prompt = [
-    `You analyse real Reddit comments and suggest distinct "personas" — character archetypes the user could adopt when replying or pitching. Two kinds:`,
-    `  - kind: "general" → reply voices for replying to other comments`,
-    `  - kind: "promote" → maker voices for pitching their own project`,
+    `You analyse real Reddit comments from r/${sub} and produce exactly 3 distinct personas — one anchored to each post tier:`,
+    `  - BEST tier persona: the voice that lands on this sub (high-upvote post + winning comments)`,
+    `  - MID tier persona: the baseline voice of the sub (average post + neutral comments)`,
+    `  - WORST tier persona: the voice that engages with low-traction content here (low post + the messier comments under it)`,
     ``,
-    `COMMUNITY SIGNATURES (from past study of these subs):`,
-    fingerprint || "(none)",
+    `Each persona is tied to r/${sub} ONLY. Do NOT generalise across subs.`,
     ``,
-    fmtBucket("REAL PROMOTIONAL COMMENTS (people pitching their stuff — mine these for promote-kind archetypes):", promoCapped),
+    `SUB SIGNATURE (from prior study):`,
+    fingerprint,
     ``,
-    fmtBucket("REAL GENERAL COMMENTS (regular replies — mine these for general-kind archetypes):", generalCapped),
+    `=== SAMPLES (3 posts × 3 high + 2 mid + 3 low comments) ===`,
+    tierBlocks.join("\n\n"),
+    `=== END SAMPLES ===`,
     ``,
-    `TASK:`,
-    `- From GENERAL comments: identify 2-3 distinct "kind": "general" personas.`,
-    `- From PROMOTIONAL comments: identify 1-2 distinct "kind": "promote" personas. If the promotional bucket is empty, omit promote personas — do NOT invent them.`,
-    `- Each persona must feel like an archetype you observed in the actual comments, not a generic LinkedIn character.`,
-    `- Span different angles — do not propose 4 versions of the same person.`,
+    `Each persona is "kind": "general" UNLESS the comments under a tier are clearly promotional pitches (people promoting their own thing). In that case mark that tier's persona as "kind": "promote".`,
+    `Promotional comments observed: ${promoComments.length}. If 0 → all personas are "general".`,
     ``,
     `>>> VOICE PHILOSOPHY (NON-NEGOTIABLE) <<<`,
-    `Reddit comments are written by humans typing fast on their phone. The personas you describe drive an LLM that will later generate replies, so the persona itself must read the same way the persona would write.`,
+    `Reddit is humans typing fast on phones. The persona you describe drives an LLM that will later generate replies, so the persona itself must read the same way the persona would write.`,
     ``,
-    `WRITE descriptions and quirks in CASUAL register:`,
+    `Descriptions and quirks: CASUAL register.`,
     `- Sound like a redditor describing another redditor in DMs.`,
-    `- Contractions everywhere ("doesn't", "they're"). Apostrophes intact.`,
-    `- Lowercase ok. Fragments ok. One short sentence beats two long ones.`,
-    `- Quirks must be VOICE MECHANICS the LLM can imitate at the keystroke level, not personality adjectives. E.g.:`,
-    `    GOOD quirks: "drops periods at end of sentences", "starts replies lowercase", "uses 'lol' sparingly", "writes in fragments", "says 'tbh' a lot", "double dashes instead of em dashes"`,
-    `    BAD quirks: "charismatic", "supportive", "passionate", "engaging", "warm" (these are vibes, not mechanics)`,
+    `- Contractions intact. Lowercase ok. Fragments ok.`,
+    `- Quirks = VOICE MECHANICS the LLM can imitate at the keystroke level, NOT personality adjectives:`,
+    `    GOOD: "drops periods", "lowercase starts", "uses 'tbh' a lot", "writes in fragments", "double dashes never em dashes"`,
+    `    BAD:  "charismatic", "warm", "passionate", "engaging" (vibes, not mechanics)`,
     ``,
-    `BANNED in descriptions, quirks, and style directives — these are LinkedIn diction, not Reddit:`,
-    `  charismatic, passionate, dynamic, innovative, visionary, savvy, seasoned, thought leader, leverage, synergy, ecosystem, comprehensive, robust, game-changer, paradigm, spearhead, deep dive, elevate, empower, curate, harness, "passion for", "love for X"`,
-    `If you catch yourself reaching for any of these, REWRITE that sentence using concrete Reddit-flavored language (what they DO, not what they ARE).`,
+    `BANNED diction (LinkedIn, not Reddit) — never in description, voice, quirks, or directives:`,
+    `  charismatic, passionate, dynamic, innovative, visionary, savvy, seasoned, thought leader,`,
+    `  leverage, synergy, ecosystem, comprehensive, robust, game-changer, paradigm, spearhead,`,
+    `  deep dive, elevate, empower, curate, harness, "passion for", "love for X"`,
     ``,
-    `AGE matters: it routes the slang block downstream.`,
-    `  - "23" / "early 20s" / "gen-z" → ok to use casual slang in quirks (lol, fr, ngl, vibe, mid, slaps).`,
-    `  - "35" / "mid 30s" / "millennial" → NO gen-z slang in quirks; use casual but adult diction ("kinda", "honestly", "tbh", "ngl" is fine, "vibe"/"mid"/"slaps" is not).`,
-    `  - "55+" → no internet slang at all; just plain conversational.`,
-    `Set age as a number or compact phrase like "32" or "early 30s".`,
+    `AGE matters — it bounds slang the persona uses:`,
+    `  - early 20s / gen-z → fr, ngl, lowkey, bruh, deadass, lol, mid, W/L, vibe`,
+    `  - 25-35 / millennial → tbh, honestly, ngl, fwiw, kinda — NEVER fr, no cap, based, mid`,
+    `  - 36-50 → casual conversational, no internet slang`,
+    `  - 50+ → plain conversational, full sentences mostly`,
+    `Adapt: if the sub itself skews gen-z but the persona is 35, write the voice block as "knows the sub's vibe without faking being a teen" — do NOT force 35yo into "fr fr".`,
     ``,
-    `Output a JSON array. Each item:`,
+    `>>> VOICE FIELD (this REPLACES runtime register constants) <<<`,
+    `Each persona MUST include a "voice" field: a multi-line block (4-7 short bullet lines) that tells the downstream LLM EXACTLY how to write as this persona on r/${sub}. Shape:`,
+    `  "voice": "- write like [age descriptor] on r/${sub}\\n- ok slang: <list, age-appropriate>\\n- never: <slang or diction that doesn't fit>\\n- casing: lowercase default / sentence case / mixed\\n- swearing: none / light / heavy\\n- length feel: <fragments / short paragraphs / etc>"`,
+    `The voice must match what the SAMPLES from r/${sub} actually sound like. Don't invent.`,
+    ``,
+    `Output a JSON array of EXACTLY 3 personas. Schema:`,
     `{`,
-    `  "name": string,        // STRICT MAX 15 chars, 1-2 words, no leading "The"`,
+    `  "name": string,        // MAX 15 chars, 1-2 words, no leading "The"`,
     `  "kind": "general" | "promote",`,
-    `  "description": string, // ONE casual sentence describing the person. Reddit-register. No corporate diction.`,
-    `  "age": string,         // "27" or "early 30s" — drives slang routing`,
-    `  "interests": string,   // 3-5 comma-separated, concrete things they care about`,
-    `  "quirks": string,      // 1-3 VOICE MECHANICS the LLM can imitate (see GOOD quirks above)`,
-    `  "fitsSubs": string[],  // sub names from the signatures above`,
+    `  "description": string, // ONE casual sentence, Reddit-register, no corporate diction`,
+    `  "age": string,         // "27" or "early 30s"`,
+    `  "interests": string,   // 3-5 comma-separated`,
+    `  "quirks": string,      // 1-3 VOICE MECHANICS (see above)`,
+    `  "voice": string,       // MULTI-LINE bullet block as specified above. REQUIRED.`,
+    `  "sub": "${sub}",       // ALWAYS this exact value`,
+    `  "tier": "BEST" | "MID" | "WORST",  // which tier this persona was mined from`,
     `  "styles": [            // EXACTLY 4`,
     `    { "name": string, "directive": string, "promo"?: "subtle"|"story"|"direct"|"question" },`,
     `    ...4 total...`,
     `  ]`,
     `}`,
     ``,
-    `STRICT NAMING RULES (chip-sized UI):`,
-    `- persona "name": MAX 15 chars, 1-2 words, no leading "The". Examples: "Tired Dev", "Pitch Bro", "Skeptic Sara", "Burnt Builder".`,
-    `- style "name": MAX 14 chars, 1-2 words. Examples: "Vibe agree", "Dry quip", "Hot take", "Hard pass", "Pitch direct".`,
-    `Shorten names that exceed the cap before emitting JSON.`,
-    ``,
-    `STRICT DIRECTIVE RULE — directives are the LLM's actual reply instruction, NOT a label:`,
-    `- "directive": 1-2 sentences (10-30 words) describing exactly what the reply should DO. Tell the LLM what to write, not what category it belongs to.`,
-    `- Good: "Agree warmly, share your own related experience, end on a question that invites more."`,
-    `- Good: "Pick at one weak claim with a dry quip — don't be mean, just unimpressed."`,
-    `- Bad: "agreement", "humor", "skeptical" — too short, no behavior described.`,
-    `Set "promo" on EVERY style for "promote" personas. Omit "promo" on "general" personas' styles.`,
+    `Style names: MAX 14 chars, 1-2 words. Directive: 10-30 words, behavior described (not a label).`,
+    `  GOOD directive: "Agree warmly, share a related experience, end on a question that invites more."`,
+    `  BAD directive: "agreement", "humor", "skeptical"`,
+    `Set "promo" on every style for "promote" personas; omit it on "general" personas' styles.`,
     ``,
     `OUTPUT ONLY the JSON array. No prose, no markdown fences.`,
   ].join("\n");
@@ -1193,12 +1132,16 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
   if (!Array.isArray(parsed)) return { ok: false, error: "Couldn't parse LLM response as an array." };
 
   const PROMO_VALUES = new Set(["subtle", "story", "direct", "question"]);
+  const TIER_VALUES = new Set(["BEST", "MID", "WORST"]);
   const personas = parsed
     .filter((p) => p && p.name)
-    // Hard-reject personas whose description leaks corporate diction —
-    // they'd contaminate the downstream prompt with the exact phrases
-    // the anti-AI block tries to suppress.
+    // Hard-reject corporate diction in description OR voice block — they'd
+    // poison the downstream prompt with the exact phrases anti-AI tries to
+    // suppress.
     .filter((p) => !descriptionLeaksCorporateDiction(p.description))
+    .filter((p) => !descriptionLeaksCorporateDiction(p.voice))
+    // Hard-require non-empty voice. This IS the new register field.
+    .filter((p) => p.voice && String(p.voice).trim().length >= 30)
     .map((p) => {
       const kind = p.kind === "promote" ? "promote" : "general";
       const styles = Array.isArray(p.styles)
@@ -1218,14 +1161,15 @@ export async function handlePersonasSuggestFromMemory({ currentPost } = {}) {
         age: String(p.age || "").slice(0, 40),
         interests: String(p.interests || "").slice(0, 160),
         quirks: String(p.quirks || "").slice(0, 240),
-        fitsSubs: Array.isArray(p.fitsSubs) ? p.fitsSubs.slice(0, 5).map((s) => String(s).slice(0, 40)) : [],
+        voice: String(p.voice).slice(0, 800),
+        sub,  // single source-of-truth: this persona belongs to this sub
+        tier: TIER_VALUES.has(p.tier) ? p.tier : "MID",
         styles,
       };
     })
-    // Require ≥1 valid style — a persona with zero usable directives is
-    // dead weight in the UI.
+    // Reject personas with zero usable styles — UI would show a dead chip.
     .filter((p) => p.styles.length > 0)
     .slice(0, 6);
 
-  return { ok: true, personas, promoFound: promoCapped.length > 0 };
+  return { ok: true, personas, sub, promoFound: promoComments.length > 0 };
 }

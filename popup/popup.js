@@ -1587,18 +1587,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Auto-pick persona by sub fit. Saved personas store an optional
-  // fitsSubs array (set when a persona was suggested from memory). If
-  // any persona's fitsSubs matches the current sub, that persona is
-  // used — otherwise no persona is applied.
+  // Auto-pick persona by sub. Each persona is tied to exactly one sub via
+  // `p.sub` (set when the suggester mined it from that sub). The first
+  // persona matching the current sub gets auto-selected; otherwise none.
   async function pickPersonaForSub(sub) {
     if (!sub) return null;
     const key = String(sub).replace(/^r\//, "").toLowerCase();
     const { personas = [] } = await chrome.storage.local.get("personas");
-    const matches = personas.filter((p) =>
-      Array.isArray(p.fitsSubs) &&
-      p.fitsSubs.some((s) => String(s).toLowerCase() === key)
-    );
+    const matches = personas.filter((p) => String(p.sub || "").toLowerCase() === key);
     if (matches.length === 0) return null;
     matches.sort((a, b) => (b.id > a.id ? 1 : -1));
     return matches[0];
@@ -1635,42 +1631,89 @@ document.addEventListener("DOMContentLoaded", () => {
   // Per-generation project override; falls back to activeProjectId in storage.
   let personaProjectOverride = "";
 
+  // Toggle state for the "+ other personas" button. When false (default),
+  // the dropdown shows ONLY personas tied to the current sub. When true,
+  // it shows every saved persona regardless of sub.
+  let _showOtherPersonas = false;
+
   async function renderPersonaChips() {
     if (!personaSelectEl) return;
     const { personas = [] } = await chrome.storage.local.get("personas");
 
-    // Order: promote-kind first, then general. Default pseudo-persona
-    // is gone — empty state shows a "Select persona (N)" placeholder.
-    const promote = personas.filter((p) => p.kind === "promote");
-    const general = personas.filter((p) => p.kind !== "promote");
-    const all = [...promote, ...general];
+    const currentSub = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
 
-    // Auto-pick by sub-fit on first render if nothing chosen yet.
-    if (!pickedPersonaId) {
-      const sub = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
-      const auto = personas.find((p) =>
-        Array.isArray(p.fitsSubs) &&
-        p.fitsSubs.some((s) => String(s).toLowerCase() === sub)
-      );
-      pickedPersonaId = auto?.id || "";
+    // Filter by current sub by default. The "+ other personas" button
+    // expands to show personas from other subs as a second group.
+    const subMatches  = currentSub ? personas.filter((p) => String(p.sub || "").toLowerCase() === currentSub) : [];
+    const otherSubs   = personas.filter((p) => !currentSub || String(p.sub || "").toLowerCase() !== currentSub);
+
+    // Order within each group: promote-kind first, then general.
+    const orderKind = (list) => {
+      const promote = list.filter((p) => p.kind === "promote");
+      const general = list.filter((p) => p.kind !== "promote");
+      return [...promote, ...general];
+    };
+
+    const primary  = orderKind(subMatches);
+    const expanded = _showOtherPersonas ? orderKind(otherSubs) : [];
+    const all = [...primary, ...expanded];
+
+    // Auto-pick the first sub-matched persona on first render.
+    if (!pickedPersonaId && primary.length) {
+      pickedPersonaId = primary[0].id;
     }
 
     personaSelectEl.innerHTML = "";
-    for (const p of all) {
-      const opt = document.createElement("option");
-      opt.value = p.id;
-      opt.textContent = (p.kind === "promote" ? "🎯 " : "") + p.name;
-      if (p.kind === "promote") opt.setAttribute("data-kf-kind", "promote");
-      personaSelectEl.appendChild(opt);
+
+    if (primary.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = currentSub ? `r/${currentSub}` : "All";
+      for (const p of primary) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = (p.kind === "promote" ? "🎯 " : "") + p.name;
+        if (p.kind === "promote") opt.setAttribute("data-kf-kind", "promote");
+        grp.appendChild(opt);
+      }
+      personaSelectEl.appendChild(grp);
     }
-    // Placeholder shown when nothing is picked — count format matches
-    // the "Comments (N)" label used elsewhere.
-    const placeholder = all.length === 0
-      ? "No personas yet — try Suggest in Settings"
-      : `Select persona (${all.length})`;
+
+    if (_showOtherPersonas && expanded.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = "Other subs";
+      for (const p of expanded) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = (p.kind === "promote" ? "🎯 " : "") + p.name + " · r/" + p.sub;
+        if (p.kind === "promote") opt.setAttribute("data-kf-kind", "promote");
+        grp.appendChild(opt);
+      }
+      personaSelectEl.appendChild(grp);
+    }
+
+    // Placeholder reflects what's filtered.
+    let placeholder;
+    if (all.length === 0) {
+      placeholder = primary.length === 0 && otherSubs.length > 0
+        ? `No personas for r/${currentSub} — click "+ other personas"`
+        : "No personas yet — try Suggest";
+    } else {
+      placeholder = `Select persona (${all.length})`;
+    }
     personaSelectEl.setAttribute("data-placeholder", placeholder);
 
-    // Count badge in the field-label above the dropdown.
+    // Toggle button visibility — only show when there are personas from
+    // other subs to reveal.
+    const showOthersBtn = document.getElementById("persona-show-others");
+    if (showOthersBtn) {
+      showOthersBtn.style.display = otherSubs.length > 0 ? "" : "none";
+      showOthersBtn.textContent = _showOtherPersonas
+        ? `− hide other personas (${otherSubs.length})`
+        : `+ other personas (${otherSubs.length})`;
+    }
+
+    // Count badge in the field-label above the dropdown — counts only the
+    // current visible set so it matches what the user sees.
     const countBadge = document.getElementById("persona-count-badge");
     if (countBadge) countBadge.textContent = String(all.length);
 
@@ -1700,6 +1743,14 @@ document.addEventListener("DOMContentLoaded", () => {
   personaSelectEl?.addEventListener("change", () => {
     pickedPersonaId = personaSelectEl.value;
     personaProjectOverride = "";
+    renderPersonaChips();
+  });
+
+  // "+ other personas" toggle — expands the dropdown to include personas
+  // tied to OTHER subs (anything not matching the current subreddit).
+  // Default state is hidden so the picker stays tight to context.
+  document.getElementById("persona-show-others")?.addEventListener("click", () => {
+    _showOtherPersonas = !_showOtherPersonas;
     renderPersonaChips();
   });
 
@@ -2048,8 +2099,8 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     // Tone defaults to "default" — sub memory now carries community tone.
-    // Persona auto-resolves from saved personas whose fitsSubs includes
-    // the current sub.
+    // Persona auto-resolves from saved personas whose `sub` matches the
+    // current subreddit.
     const tone = "default";
     // Persona picked via the chip row (auto-picked from sub-fit when
     // the popup opens; user can override by clicking another chip).
@@ -3939,7 +3990,11 @@ document.addEventListener("DOMContentLoaded", () => {
             comments: lastPageData.allComments.slice(0, 10),
           }
         : null;
-      const res = await chrome.runtime.sendMessage({ type: "personasSuggestFromMemory", currentPost });
+      // Pass the current sub explicitly so the suggester knows which sub
+      // to mine. Falls back to currentPost.sub inside the handler if not
+      // provided.
+      const currentSub = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase() || currentPost?.sub || "";
+      const res = await chrome.runtime.sendMessage({ type: "personasSuggestFromMemory", currentPost, currentSub });
       if (!res?.ok) {
         setSuggestStatus(res?.error || "Couldn't suggest.", "error");
         return;
@@ -3976,9 +4031,12 @@ document.addEventListener("DOMContentLoaded", () => {
     kindBadge.textContent = p.kind === "promote" ? "🎯 promote" : "general";
     head.appendChild(kindBadge);
 
+    // Single-sub binding: each persona belongs to exactly one sub (the
+    // one it was mined from). Show as a small chip with the tier badge.
     const fit = document.createElement("span");
     fit.className = "persona-suggest-fit";
-    fit.textContent = p.fitsSubs?.length ? `fits: ${p.fitsSubs.map((s) => "r/" + s).join(", ")}` : "";
+    const tierLabel = p.tier ? ` · ${p.tier.toLowerCase()} tier` : "";
+    fit.textContent = p.sub ? `r/${p.sub}${tierLabel}` : "";
     head.appendChild(fit);
 
     const actions = document.createElement("div");
@@ -3997,7 +4055,9 @@ document.addEventListener("DOMContentLoaded", () => {
         age: p.age,
         interests: p.interests,
         quirks: p.quirks,
-        fitsSubs: Array.isArray(p.fitsSubs) ? p.fitsSubs : [],
+        voice: p.voice || "",
+        sub: p.sub || "",
+        tier: p.tier || "",
         styles: Array.isArray(p.styles) && p.styles.length === 4 ? p.styles : [],
       };
       const { personas = [] } = await chrome.storage.local.get("personas");
@@ -4033,6 +4093,16 @@ document.addEventListener("DOMContentLoaded", () => {
       meta.className = "persona-suggest-meta";
       meta.innerHTML = metaBits.join(" · ");
       card.appendChild(meta);
+    }
+
+    // Voice preview — the new register block that drives generation.
+    // Surfacing it lets the user reject a persona whose voice doesn't
+    // match what they want before saving.
+    if (p.voice) {
+      const voice = document.createElement("pre");
+      voice.className = "persona-suggest-voice";
+      voice.textContent = p.voice;
+      card.appendChild(voice);
     }
     return card;
   }

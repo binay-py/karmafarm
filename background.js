@@ -336,11 +336,12 @@ installSubTracker();
 
 /** Popup-side "Update now" → runs the sub-study pipeline for one sub.
  *  Thin wrapper so the existing `memoryDistillSub` message type keeps
- *  working without the popup needing to know about the rename. */
+ *  working without the popup needing to know about the rename. Returns
+ *  studySub's verdict verbatim so failures surface as real toasts in
+ *  the popup instead of silent "Updated" success. */
 async function handleMemoryStudySub({ sub }) {
   try {
-    const profile = await studySub(sub);
-    return { ok: !!profile, profile };
+    return await studySub(sub);
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
   }

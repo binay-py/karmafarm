@@ -152,6 +152,15 @@ export function mergeProfiles(prior, fresh, sub) {
   const base = prior || emptyProfile(sub);
   const out = { ...base, sub: (sub || base.sub || "").toLowerCase() };
 
+  // LLM's self-declared confidence on this distillation. "low" means the
+  // sub was thin — UI may want to badge it. Default to "medium" so older
+  // profiles still render.
+  if (fresh.confidence && /^(low|medium|high)$/i.test(String(fresh.confidence))) {
+    out.confidence = String(fresh.confidence).toLowerCase();
+  } else if (!out.confidence) {
+    out.confidence = base.confidence || "medium";
+  }
+
   if (fresh.writingStyle && typeof fresh.writingStyle === "object") {
     out.writingStyle = { ...base.writingStyle, ...fresh.writingStyle };
     if (fresh.writingStyle.lengthRange) {
@@ -172,14 +181,17 @@ export function mergeProfiles(prior, fresh, sub) {
         lr.post = [Math.max(30, lr.post[0] | 0), Math.min(800, Math.max(60, lr.post[1] | 0))];
       }
     }
-    // Restrict tone field to tone-descriptor words — strip content
-    // categories like "Debugging journey" / "Problem-focused" that have
-    // historically leaked in. Heuristic: tone words are short (≤2 words)
-    // and lowercase-friendly.
+    // Restrict tone field to register-descriptor words. Reject:
+    //   - multi-word entries (>2 words)
+    //   - content-category words that describe TOPIC not REGISTER
+    //     ("problem-focused", "debugging journey", "seeking feedback",
+    //     "relatable", "pain point", "informative" etc — these are
+    //     LLM-fabrication patterns that leak when the sub is thin)
     if (Array.isArray(out.writingStyle.tone)) {
       out.writingStyle.tone = out.writingStyle.tone
         .map((t) => String(t || "").trim())
         .filter((t) => t.length > 0 && t.split(/\s+/).length <= 2)
+        .filter((t) => !isContentCategoryTone(t))
         .slice(0, 4);
     }
   }
@@ -217,7 +229,15 @@ export function mergeProfiles(prior, fresh, sub) {
     out[cat] = merged.slice(0, 10);
   }
 
-  for (const cat of ["openerPatterns", "bannedPhrases", "communityTaboos"]) {
+  // Openers get an extra filter: reject generic greetings ("Hi", "Hello",
+  // "Hey", "Hey there", "Hi everyone") — those are LLM-fabricated defaults
+  // when the sample is too thin, not real Reddit voice. The prompt asks
+  // the LLM to drop them but we double-check post-parse.
+  const filteredFreshOpeners = (Array.isArray(fresh.openerPatterns) ? fresh.openerPatterns : [])
+    .filter((s) => !isGenericGreeting(s));
+  out.openerPatterns = mergeStringList(base.openerPatterns, filteredFreshOpeners);
+
+  for (const cat of ["bannedPhrases", "communityTaboos"]) {
     out[cat] = mergeStringList(base[cat], fresh[cat]);
   }
 
@@ -256,6 +276,32 @@ export function mergeStringList(priorList, freshList) {
 
 export function normPattern(s) {
   return String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+// Banlist of "tone" entries that are actually content-category leaks.
+// Anything matching here gets stripped from writingStyle.tone[] post-parse.
+// Match logic: substring match against the lowercased entry — catches
+// "Problem-focused", "Debugging Journey", "seeking-feedback", etc.
+const CONTENT_CATEGORY_TONE_BANLIST = [
+  "problem", "debugging", "journey", "seeking", "feedback", "relatable",
+  "concrete", "pain", "informative", "educational", "showcase", "venting",
+  "focused", "data-driven", "data driven",
+];
+
+export function isContentCategoryTone(t) {
+  const s = String(t || "").toLowerCase();
+  if (!s) return true;
+  return CONTENT_CATEGORY_TONE_BANLIST.some((w) => s.includes(w));
+}
+
+// Reject generic greetings as openers — LLM defaults when data is thin.
+const GENERIC_GREETING_RE = /^(hi|hello|hey|hi there|hey there|hi everyone|hello everyone|hey y'?all|greetings)\b/i;
+
+export function isGenericGreeting(s) {
+  const v = String(s || "").trim();
+  if (!v) return true;
+  if (v.length < 4) return true;  // "ok", "hi" etc
+  return GENERIC_GREETING_RE.test(v);
 }
 
 export function clamp01(n) {

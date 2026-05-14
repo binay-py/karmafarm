@@ -1071,34 +1071,6 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   margin-bottom: 4px;
 }
 
-/* ===== Cross Post ===== */
-.cross-post-results {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.cross-post-chip {
-  padding: 6px 14px;
-  font-size: 11px;
-  font-weight: 600;
-  border-radius: var(--r-pill);
-  background: var(--accent-bg);
-  color: var(--accent);
-  text-decoration: none;
-  transition: all 0.2s;
-}
-
-.cross-post-chip:hover {
-  background: var(--accent);
-  color: #fff;
-  transform: translateY(-1px);
-  box-shadow: 0 3px 10px var(--accent-glow);
-}
-.cross-post-chip .chip-reason { font-size: 9px; color: var(--text2); margin-left: 4px; }
-.cross-post-chip:hover .chip-reason { color: rgba(255,255,255,0.7); }
-
 /* ===== Error ===== */
 .error-msg {
   margin-top: 10px;

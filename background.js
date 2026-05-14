@@ -54,8 +54,6 @@ import {
   // Main generation pipeline + adjacent LLM helpers — all registered
   // in MESSAGE_HANDLERS below.
   handleGenerate,
-  handleCrossPost,
-  handleAiImprove,
   handlePersonasSuggestFromMemory,
   handlePostIdeas,
 } from "./modules/generate.js";
@@ -67,8 +65,6 @@ import {
 // ===== Message Dispatcher (Step 1) =====
 const MESSAGE_HANDLERS = {
   generate: handleGenerate,
-  crossPost: handleCrossPost,
-  aiImprove: handleAiImprove,
   getPremiumStatus: handleGetPremiumStatus,
   validateLicense: handleValidateLicense,
   getSubredditRules: handleGetSubredditRules,

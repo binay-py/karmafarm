@@ -1,7 +1,7 @@
 // ===== Generate module =====
 // LLM-driven content production: prompt assembly, generation handlers,
 // result parsing, and the persona suggester. Depends on:
-//   ai.js       — llmCall, pickProviderForTask, getDualAiStrategy
+//   ai.js       — llmCall, pickProviderForTask
 //   memory.js   — sub profiles (sub-driven; populated by sub-study.js)
 //   reddit.js   — hot posts, viral block, top comments, rules, promo regex
 //   premium.js  — quota + premium-feature gating
@@ -9,7 +9,6 @@
 import {
   llmCall,
   pickProviderForTask,
-  getDualAiStrategy,
 } from "./ai.js";
 
 import {
@@ -828,31 +827,6 @@ export async function handleGenerate({
       console.warn("[memory] retrieval injection skipped:", e);
     }
 
-    // Dual-AI: if a separate analyst provider is configured (Gemini saved
-    // alongside the active provider), run a strategy pass first. This is
-    // automatic now — no toggle. If only one provider is saved the
-    // strategy task resolves to the active provider, so we skip the
-    // analyst pass to avoid wasted calls.
-    let usedDualAi = false;
-    let dualAiError = "";
-    const strategyCfg = await pickProviderForTask("strategy");
-    const haveSeparateAnalyst = strategyCfg && strategyCfg.providerId !== activeCfg.providerId;
-    if (haveSeparateAnalyst) {
-      try {
-        const strategy = await getDualAiStrategy(subreddit, topic, mode);
-        prompt = [
-          "=== STRATEGY BRIEF FROM ANALYST (follow this closely) ===",
-          strategy,
-          "=== END STRATEGY BRIEF ===",
-          "",
-          prompt,
-        ].join("\n");
-        usedDualAi = true;
-      } catch (e) {
-        dualAiError = e.message || "Analyst pass failed";
-      }
-    }
-
     const raw = await llmCall(prompt);
     let results = parseResults(raw, mode);
 
@@ -879,7 +853,7 @@ export async function handleGenerate({
     // Increment generation counter
     await incrementGenerationCount();
 
-    return { results, dualAi: usedDualAi, dualAiError, memoryInjected };
+    return { results, memoryInjected };
   } catch (err) {
     return { error: err.message || "Something went wrong." };
   }
@@ -1010,83 +984,6 @@ export async function handlePostIdeas({ subreddit, force }) {
   } catch (_) {}
 
   return { ok: true, ideas, cached: false };
-}
-
-// ============================================================
-// Cross-post suggestions handler
-// ============================================================
-
-export async function handleCrossPost({ subreddit, topic, mode }) {
-  try {
-    if (!(await pickProviderForTask("generate"))) {
-      return { error: "No AI provider configured. Open Settings and add an API key." };
-    }
-
-    const sub = subreddit.replace(/^r\//, "");
-    const prompt = [
-      `A user just created ${mode} content for r/${sub} about: "${topic.slice(0, 300)}"`,
-      "",
-      "Suggest 3-5 other subreddits where this same content (or a slightly adapted version) would do well.",
-      "Only suggest real, active subreddits that actually exist and are relevant.",
-      "",
-      "Format: one subreddit per line, just the name without r/ prefix. Add a brief reason after a pipe |",
-      "Example: mildlyinteresting | fits the casual observation vibe",
-    ].join("\n");
-
-    const raw = await llmCall(prompt);
-    const suggestions = raw
-      .split("\n")
-      .map((l) => l.replace(/^\d+[\.\)]\s*/, "").replace(/^r\//, "").trim())
-      .filter((l) => l.length > 0)
-      .map((l) => {
-        const parts = l.split("|");
-        return {
-          subreddit: parts[0]?.trim().replace(/^r\//, "") || l,
-          reason: parts[1]?.trim() || "",
-        };
-      })
-      .filter((s) => s.subreddit.length > 0 && s.subreddit.length < 30);
-
-    return { suggestions };
-  } catch (err) {
-    return { error: err.message || "Something went wrong." };
-  }
-}
-
-// ============================================================
-// AI Improve handler — premium-gated rewrite of arbitrary text
-// ============================================================
-
-export async function handleAiImprove({ text, subreddit }) {
-  try {
-    const premium = await getPremiumStatus();
-    if (!premium.isPremium) {
-      return { error: "AI Improve is a Premium feature. Upgrade to unlock.", premiumRequired: true };
-    }
-
-    if (!(await pickProviderForTask("generate"))) {
-      return { error: "No AI provider configured. Open Settings and add an API key." };
-    }
-
-    const sub = subreddit ? subreddit.replace(/^r\//, "") : "reddit";
-    const prompt = [
-      `Here's a Reddit ${sub ? "r/" + sub + " " : ""}comment/post that needs improvement:`,
-      `"""`,
-      text,
-      `"""`,
-      "",
-      ANTI_AI_RULES,
-      "",
-      "Improve this text to sound more natural, engaging, and human-like while keeping the core message the same.",
-      "Make it sound like a real redditor wrote it. Fix any AI-sounding phrases.",
-      "Output ONLY the improved text, nothing else.",
-    ].join("\n");
-
-    const raw = await llmCall(prompt);
-    return { improved: raw.trim() };
-  } catch (err) {
-    return { error: err.message || "Something went wrong." };
-  }
 }
 
 // ============================================================

@@ -313,9 +313,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const regenBtn = null;
   const refineInput = null;
   const refineBtn = null;
-  const crossPostBtn = document.getElementById("cross-post-btn");
-  const crossPostResults = document.getElementById("cross-post-results");
-
   // Premium DOM refs
   const proBadge = document.getElementById("pro-badge");
   const genCounter = document.getElementById("gen-counter");
@@ -2280,8 +2277,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
     hideError();
     resultsEl.style.display = "none";
-    crossPostBtn.style.display = "none";
-    crossPostResults.style.display = "none";
     loadingEl.style.display = "flex";
     generateBtn.disabled = true;
     // Bring the spinner into view so the user knows the popup is working
@@ -2391,18 +2386,10 @@ document.addEventListener("DOMContentLoaded", () => {
         showError(response.error);
       } else {
         displayResults(response.results);
-        crossPostBtn.style.display = "block";
         // After the first successful gen, the composer button becomes
         // "Regenerate" — every subsequent click iterates with current
         // popup state (user-intent doubles as the refinement steer).
         if (generateBtn) generateBtn.textContent = "Regenerate";
-
-        // Show Dual AI indicator
-        if (response.dualAi) {
-          showToast("Dual AI active — Gemini analyzed, LLM wrote");
-        } else if (response.dualAiError) {
-          showToast("Dual AI failed: " + response.dualAiError + " (used single AI)");
-        }
 
         // Bump indicator — generation count just changed for this sub.
         refreshMemoryIndicator();
@@ -2823,33 +2810,6 @@ document.addEventListener("DOMContentLoaded", () => {
       return b;
     };
 
-    const improveBtn = mkBtn("AI Improve", "primary", async () => {
-      if (!isPremium) {
-        showUpgradeModal();
-        return;
-      }
-      improveBtn.disabled = true;
-      improveBtn.textContent = "...";
-      try {
-        const response = await chrome.runtime.sendMessage({
-          type: "aiImprove",
-          text: textarea.value,
-          subreddit: subredditInput.value.trim(),
-        });
-        if (response.error) {
-          if (response.premiumRequired) showUpgradeModal();
-          showToast("Error: " + response.error);
-        } else {
-          textarea.value = response.improved;
-        }
-      } catch (err) {
-        showToast("Failed to improve.");
-      } finally {
-        improveBtn.disabled = false;
-        improveBtn.textContent = "AI Improve";
-      }
-    });
-
     const doneBtn = mkBtn("Done", "green", () => {
       textEl.textContent = textarea.value;
       textEl.style.display = "";
@@ -2872,7 +2832,6 @@ document.addEventListener("DOMContentLoaded", () => {
       editActions.remove();
     });
 
-    editActions.appendChild(improveBtn);
     editActions.appendChild(doneBtn);
     editActions.appendChild(cancelBtn);
 
@@ -2881,50 +2840,6 @@ document.addEventListener("DOMContentLoaded", () => {
     card.insertBefore(editActions, actionsRow);
     textarea.focus();
   }
-
-  // ===== Feature #5: Cross-Post Suggestions =====
-  crossPostBtn?.addEventListener("click", async () => {
-    crossPostBtn.disabled = true;
-    crossPostBtn.textContent = "Finding subreddits...";
-    crossPostResults.innerHTML = "";
-    crossPostResults.style.display = "none";
-
-    try {
-      const response = await chrome.runtime.sendMessage({
-        type: "crossPost",
-        subreddit: subredditInput.value.trim(),
-        topic: topicInput.value.trim(),
-        mode: currentMode,
-      });
-
-      if (response.error) {
-        showToast("Error: " + response.error);
-      } else if (response.suggestions && response.suggestions.length > 0) {
-        crossPostResults.style.display = "flex";
-        response.suggestions.forEach((s) => {
-          const chip = document.createElement("a");
-          chip.className = "cross-post-chip";
-          chip.href = "https://reddit.com/r/" + s.subreddit;
-          chip.target = "_blank";
-          chip.textContent = "r/" + s.subreddit;
-          if (s.reason) {
-            const reasonSpan = document.createElement("span");
-            reasonSpan.className = "chip-reason";
-            reasonSpan.textContent = s.reason;
-            chip.append(" ", reasonSpan);
-          }
-          crossPostResults.appendChild(chip);
-        });
-      } else {
-        showToast("No cross-post suggestions found.");
-      }
-    } catch (err) {
-      showToast("Failed to get suggestions.");
-    } finally {
-      crossPostBtn.disabled = false;
-      crossPostBtn.textContent = "Where else to post?";
-    }
-  });
 
   // ===== Reply Safety System =====
   const REPLY_COOLDOWN_SEC = 45; // seconds between auto-replies
@@ -3203,8 +3118,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===== Sub Memory rendering =====
-  // Per-card collapsed state survives across loads inside the same popup.
-  const _subMemoryCollapsed = new Set();
+  // Per-card expanded state. Defaults to ALL COLLAPSED on popup open —
+  // memory tab has many subs and a wall of expanded cards is overwhelming.
+  // Toggle adds the sub to this set when the user opens its card.
+  const _subMemoryExpanded = new Set();
   const _subMemoryEditing = new Map(); // `${sub}|${category}|${index}` -> ""
 
   document.getElementById("sub-memory-refresh-btn")?.addEventListener("click", () => {

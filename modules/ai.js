@@ -84,7 +84,6 @@ export async function removeProvider(id) {
  *
  *  task:
  *    "generate"  → active provider
- *    "strategy"  → Gemini if saved else active (dual-AI analyst pass)
  *    "distill"   → opts.distillationModel if saved else active
  *
  *  The "distill" path used to read memoryPrefs itself; the caller now
@@ -104,8 +103,6 @@ export async function pickProviderForTask(task = "generate", opts = {}) {
       shape: def.shape,
     };
   };
-
-  if (task === "strategy") return resolve("gemini") || resolve(cfg.active);
 
   if (task === "distill") {
     const chosen = opts.distillationModel;
@@ -211,33 +208,6 @@ export async function llmCall(prompt, { task = "generate", ...opts } = {}) {
     return callGemini({ key: cfg.key, model: cfg.model, baseUrl: cfg.url, prompt });
   }
   return callOpenAILike({ key: cfg.key, model: cfg.model, url: cfg.url, prompt });
-}
-
-/** Dual-AI analyst pass — uses Gemini when saved, else falls back to active. */
-export async function getDualAiStrategy(subreddit, topic, mode) {
-  const sub = subreddit.replace(/^r\//, "");
-  const analysisPrompt = [
-    `You are a Reddit strategy expert. Analyze this context and create a brief for a content writer.`,
-    ``,
-    `Subreddit: r/${sub}`,
-    `Mode: ${mode} (${mode === "titles" ? "post titles" : mode === "post" ? "post body" : "comment reply"})`,
-    `Context:`,
-    `"""`,
-    topic.slice(0, 2000),
-    `"""`,
-    ``,
-    `Analyze and output a STRATEGY BRIEF with these sections:`,
-    ``,
-    `1. SUBREDDIT CULTURE: What tone/style works on r/${sub}? What gets upvotes vs downvotes?`,
-    `2. CONTEXT ANALYSIS: What is this post/thread about? What's the sentiment? What are people reacting to?`,
-    `3. WINNING ANGLE: What specific angle/approach would get the most engagement? Be specific.`,
-    `4. TONE RECOMMENDATION: Exact tone to use (casual, technical, sarcastic, wholesome, etc.) and why.`,
-    `5. KEY POINTS: 2-3 specific things the content MUST mention or reference to sound authentic.`,
-    `6. AVOID: Things that would get downvoted or sound fake on this subreddit.`,
-    ``,
-    `Be concise. This brief will be passed to another AI to write the actual content.`,
-  ].join("\n");
-  return llmCall(analysisPrompt, { task: "strategy" });
 }
 
 /** Translate an HTTP status into a human-readable error message. Prefers

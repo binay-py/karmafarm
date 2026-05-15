@@ -109,16 +109,40 @@ function formatSamples(samples) {
     .join("\n\n");
 }
 
-function intentLine(intent, anchor) {
+// Pitch-style shape hints. Each is a short positive description of HOW the
+// project should be mentioned — surfaced only when a project is in the
+// prompt. The user picks this in the popup.
+const PITCH_STYLE_SHAPES = {
+  subtle:
+    "Mention the project ONCE casually, mid-comment, as something you built. No URL.",
+  story:
+    "Tell a short first-person story where the project is the outcome. The name appears once near the end. URL only if it reads natural.",
+  direct:
+    "Pitch directly. State what the project does in one line, then put the URL on its own line at the end.",
+  question:
+    "Ask a genuine question about the OP's situation. Mention the project as the reason you're asking, not as a pitch.",
+};
+
+function intentLine(intent, anchor, project, promoStyle) {
   if (intent === "promote") {
     const a = String(anchor || "").trim();
     if (!a) return "INTENT: react authentically. No agenda, just a Reddit comment.";
-    return `INTENT: promote. Anchor on this honest connection between the target and the project: "${a}". One natural project mention, no URL bomb, the comment must still read as a real reply.`;
+    const styleShape = PITCH_STYLE_SHAPES[promoStyle] || PITCH_STYLE_SHAPES.subtle;
+    return `INTENT: promote. Anchor: "${a}". ${styleShape} The comment must still read as a real reply.`;
   }
   if (intent === "ask") {
     return "INTENT: ask a real question that pushes the discussion forward.";
   }
   return "INTENT: react authentically. No agenda, just a Reddit comment.";
+}
+
+function formatProjectBlock(project) {
+  if (!project || !project.pitch) return "";
+  const lines = ["PROJECT (what you built, mention naturally in the reply):"];
+  if (project.name) lines.push(`Name: ${project.name}`);
+  lines.push(`Pitch: ${String(project.pitch).slice(0, 400)}`);
+  if (project.url) lines.push(`URL: ${project.url}`);
+  return lines.join("\n");
 }
 
 /**
@@ -143,6 +167,12 @@ export function buildPrompt({
   userIntent,
   availableFlairs,
   subRules,
+  // Promote-mode extras — surfaced ONLY when intent === 'promote'. Phase 1
+  // (relevance gate) decides whether intent is promote; if it's not, these
+  // never reach the LLM, so the model has no surface to confabulate a fake
+  // mention on.
+  project,
+  promoStyle,
 }) {
   const sections = [
     "TARGET:",
@@ -150,9 +180,13 @@ export function buildPrompt({
     "",
     "VOICE SAMPLES (real upvoted Reddit comments — imitate sentence shape, slang, casing, length, punctuation):",
     formatSamples(samples),
-    "",
-    intentLine(intent, intentAnchor),
   ];
+
+  if (intent === "promote" && intentAnchor && project?.pitch) {
+    sections.push("", formatProjectBlock(project));
+  }
+
+  sections.push("", intentLine(intent, intentAnchor, project, promoStyle));
 
   if (userIntent && String(userIntent).trim()) {
     sections.push("", `USER NOTE: ${String(userIntent).trim()}`);
@@ -277,9 +311,13 @@ export async function handleGenerate({
   intentAnchor,
   // Optional free-form user refinement ("make it shorter").
   userIntent,
-  // Promote project context (URL stays in the project record for UI use,
-  // not threaded into the comment prompt by default).
+  // Promote project context — projectId resolves to a project record; the
+  // pitch + URL get threaded into the prompt so the model has something
+  // concrete to mention (vs. just an anchor phrase with no project).
   projectId,
+  // Pitch style picked in the UI: 'subtle' | 'story' | 'direct' | 'question'.
+  // Shapes HOW the project is mentioned, not whether.
+  promoStyle,
   // Reddit thread context for comment / reply modes.
   threadPost,
   // Structured reply context — { author, body } when replying to a specific
@@ -445,6 +483,11 @@ export async function handleGenerate({
       userIntent,
       availableFlairs,
       subRules,
+      // Only pass project + promoStyle when intent actually resolved to
+      // promote. If the relevance gate dropped to react, project stays out
+      // of the prompt entirely so the model can't confabulate a mention.
+      project: finalIntent === "promote" ? project : null,
+      promoStyle: finalIntent === "promote" ? promoStyle : undefined,
     });
 
     const raw = await llmCall(prompt);

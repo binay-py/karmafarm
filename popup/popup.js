@@ -3877,6 +3877,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   function showError(msg) {
     errorEl.textContent = msg;
     errorEl.style.display = "block";
+    // The popup scrolls; an error rendered below the fold is silent. Pull
+    // it into view so the user sees the failure they triggered. rAF lets
+    // the layout reflow once after display:block so the scroll lands at
+    // the right place rather than at the pre-render position.
+    requestAnimationFrame(() => {
+      errorEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
   }
 
   function hideError() {

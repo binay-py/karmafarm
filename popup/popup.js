@@ -1390,7 +1390,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       },
       onError: (rec) => {
         setPostIdeasFetching(false);
-        showToast(rec.error || "Idea fetch failed.");
+        showError(rec.error || "Idea fetch failed.");
       },
     });
   }
@@ -1421,7 +1421,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       onError: (rec) => {
         const btn = document.getElementById("persona-quick-gen-btn");
         if (btn) { btn.disabled = false; btn.textContent = "quick generate persona"; }
-        showToast(rec.error || "Persona generation failed.");
+        showError(rec.error || "Persona generation failed.");
       },
     });
   }
@@ -1953,6 +1953,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // still results in saved personas. Popup auto-selects the first one
   // when the kf_lastPersonas lifecycle record lands.
   document.getElementById("persona-quick-gen-btn")?.addEventListener("click", async () => {
+    hideError();
     const btn = document.getElementById("persona-quick-gen-btn");
     const sub = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
     if (!sub) {
@@ -1982,7 +1983,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       // event the background just wrote. If the popup closed before the
       // suggester finished, the consumer fires on next open.
       if (!res?.ok) {
-        showToast(res?.error || "Couldn't generate personas.");
+        showError(res?.error || "Couldn't generate personas.");
       }
     } catch (e) {
       // Popup probably closed before sendMessage resolved — the lifecycle
@@ -2357,6 +2358,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   async function fetchPostIdeas({ force = false } = {}) {
+    hideError();
     const sub = (subredditInput?.value || "").trim().replace(/^r\//, "");
     if (!sub) {
       showToast("No subreddit detected.");
@@ -2374,12 +2376,12 @@ document.addEventListener("DOMContentLoaded", async () => {
         force,
       });
       if (!res?.ok) {
-        showToast(res?.error || "Couldn't get ideas.");
+        showError(res?.error || "Couldn't get ideas.");
         return;
       }
       renderPostIdeas(res.ideas);
     } catch (e) {
-      showToast("Idea fetch failed: " + (e?.message || e));
+      showError("Idea fetch failed: " + (e?.message || e));
     } finally {
       setPostIdeasFetching(false);
     }
@@ -3512,12 +3514,12 @@ document.addEventListener("DOMContentLoaded", async () => {
           force: true,
         });
         if (res?.ok) showToast("Memory updated for r/" + sub);
-        else showToast(res?.error || "Distillation failed");
+        else showError(res?.error || "Distillation failed");
       } catch (e) {
         // Popup may have been closed mid-await; studySub continues in
         // the background. The lifecycle record carries the state, so
         // popup reopen re-renders correctly via the storage listener.
-        showToast("Distillation failed: " + (e?.message || e));
+        showError("Distillation failed: " + (e?.message || e));
       }
       // No manual re-render needed — the storage.onChanged listener
       // fires the moment background writes the done/error record.

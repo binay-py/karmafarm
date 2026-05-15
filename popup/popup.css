@@ -1105,6 +1105,15 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   font-size: 12px;
   font-weight: 600;
   animation: fadeIn 0.2s ease;
+  /* API errors (rate limits, provider messages) can be long and contain
+     unbroken tokens like `on_demand` or URLs. Wrap aggressively so the
+     full message is readable; cap height so a wall-of-text error doesn't
+     push the rest of the popup off-screen. */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.45;
+  max-height: 180px;
+  overflow-y: auto;
 }
 
 

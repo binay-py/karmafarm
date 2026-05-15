@@ -86,6 +86,16 @@ export function injectFullPost(title, body, flair) {
     return null;
   }
 
+  // Local helper — duplicated per inject function on purpose (see header).
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function simulateInput(el, text) {
     el.focus();
     const sel = window.getSelection();
@@ -93,10 +103,27 @@ export function injectFullPost(title, body, flair) {
     range.selectNodeContents(el);
     sel.removeAllRanges();
     sel.addRange(range);
+    // Try paste FIRST so Lexical's paste handler turns \n\n into real
+    // paragraph nodes. execCommand("insertText") inserts a single block
+    // and collapses newlines, so a body + URL pair lands as one line.
+    try {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      const htmlParas = String(text)
+        .split(/\n{2,}/)
+        .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
+        .join("");
+      dt.setData("text/html", htmlParas);
+      const ok = el.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        })
+      );
+      if (ok && el.textContent && el.textContent.trim().length > 0) return true;
+    } catch (_) { /* fall through */ }
     if (document.execCommand("insertText", false, text)) return true;
-    const dt = new DataTransfer();
-    dt.setData("text/plain", text);
-    el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
     if (!el.textContent || el.textContent.trim().length === 0) el.textContent = text;
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -367,14 +394,48 @@ export function injectPostComment(text) {
       sel.addRange(range);
       document.execCommand && document.execCommand("delete", false);
     } catch (_) {}
-    if (document.execCommand && document.execCommand("insertText", false, value)) return true;
+
+    // Reddit's composer is Lexical-based. execCommand("insertText") inserts
+    // a single block of text — newlines collapse to spaces. To preserve
+    // paragraph breaks (body \n\n URL), dispatch a synthetic paste event
+    // instead — Lexical's paste handler splits on \n and produces real
+    // paragraph nodes. We also include a text/html representation with
+    // <p> tags as a fallback for editors that prefer HTML clipboard data.
     try {
       const dt = new DataTransfer();
       dt.setData("text/plain", value);
-      editable.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
-      return true;
-    } catch (_) {}
+      // Build a minimal HTML version so an HTML-preferring editor still
+      // sees paragraph structure. Split on blank lines for paragraphs;
+      // single newlines within a paragraph become <br>.
+      const htmlParas = String(value)
+        .split(/\n{2,}/)
+        .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
+        .join("");
+      dt.setData("text/html", htmlParas);
+      const ok = editable.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        })
+      );
+      if (ok) return true;
+    } catch (_) { /* fall through to execCommand fallback */ }
+
+    // Last-resort fallback. Newlines may collapse here, but at least the
+    // text gets in. Only reached when the synthetic paste event was
+    // cancelled or threw.
+    if (document.execCommand && document.execCommand("insertText", false, value)) return true;
     return false;
+  }
+
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function fillTextarea(el, value) {
@@ -569,6 +630,16 @@ export function injectReply(commentIdx, replyText, commentText, commentAuthor) {
     return null;
   }
 
+  // Local helper — duplicated per inject function on purpose (see header).
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function simulateInput(el, text) {
     el.focus();
     const sel = window.getSelection();
@@ -576,10 +647,26 @@ export function injectReply(commentIdx, replyText, commentText, commentAuthor) {
     range.selectNodeContents(el);
     sel.removeAllRanges();
     sel.addRange(range);
+    // Try paste FIRST so Lexical's paste handler turns \n\n into real
+    // paragraph nodes. execCommand("insertText") collapses newlines.
+    try {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      const htmlParas = String(text)
+        .split(/\n{2,}/)
+        .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
+        .join("");
+      dt.setData("text/html", htmlParas);
+      const ok = el.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        })
+      );
+      if (ok && el.textContent && el.textContent.trim().length > 0) return true;
+    } catch (_) { /* fall through */ }
     if (document.execCommand("insertText", false, text)) return true;
-    const dt = new DataTransfer();
-    dt.setData("text/plain", text);
-    el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
     if (!el.textContent || el.textContent.trim().length === 0) el.textContent = text;
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));

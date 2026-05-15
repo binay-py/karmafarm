@@ -1,0 +1,198 @@
+================================================================
+CHROME WEB STORE — Karma Farm: Reddit Copilot (Webmatrices)
+Submission copy. Paste each section into the matching CWS field.
+================================================================
+
+
+────────────────────────────────────────
+TITLE  (max 75 chars; currently 26)
+────────────────────────────────────────
+Karma Farm: Reddit Copilot
+
+
+────────────────────────────────────────
+SUMMARY / SHORT DESCRIPTION  (max 132 chars; currently 130)
+────────────────────────────────────────
+Reddit copilot for founders & solo devs. Build karma, tone-matched comments, surface your brand. Use your AI key. Webmatrices Pro.
+
+
+────────────────────────────────────────
+DETAILED DESCRIPTION  (max 16,000 chars)
+────────────────────────────────────────
+Reddit is hostile to new accounts. Posts get filtered, comments get downvoted on sight, and the subs you actually want to be in won't let you talk about your project until you have karma, history, and a recognized handle.
+
+Karma Farm is an AI composer that helps you build that history on purpose. It learns each subreddit's tone, drafts comments and posts in your voice, and shows you a confidence read on whether the draft will land or get torched, before you hit submit.
+
+You bring your own AI provider key (Groq, OpenAI, Together, OpenRouter, Gemini, or a local Ollama / LM Studio instance). The extension calls your provider directly from your browser. Webmatrices only handles the Pro license check, never the AI traffic.
+
+
+WHO IT'S FOR
+
+- Founders building in public who need credibility before "show HN"-ing their thing on r/SaaS, r/Entrepreneur, or r/SideProject.
+- Solo developers who want to be active in niche tech subs without sounding like marketing copy.
+- Indie operators who need a recognized username in the communities where their customers actually hang out.
+
+
+WHAT IT DOES
+
+- Reply composer. Pulls the parent comment's context, drafts a reply that fits the sub's writing style, lets you re-tone or rewrite before posting. Nothing is auto-submitted.
+
+- Post composer. Drafts titles + bodies that pass each sub's submission filters (length, format, "no link in the title," karma minimum, account-age minimum). The draft shows you which rules it considered.
+
+- Tone matching per subreddit. r/Entrepreneur, r/SaaS, r/programming, and r/SideProject have completely different vibes. Karma Farm reads recent top posts in the sub to calibrate the draft's register, so your reply doesn't read like an outsider.
+
+- Trust-signal builder. Track which subs you're building karma in, see when you've cleared each sub's new-account threshold, and know which communities will let you actually talk about your project without instant auto-removal.
+
+- Soft-promote helper. When a thread is genuinely relevant to what you're building, Karma Farm helps you mention your project the way actual Redditors do, context first, link last, no copy-paste pitches. You decide if and when. Nothing surfaces your brand without your explicit click.
+
+
+WHAT IT IS NOT
+
+- Not an auto-submit bot. Every draft sits in the composer until you review and click Submit yourself.
+- Not a sockpuppet farm. One account, one identity, your voice.
+- Not a vote manipulator. The extension does not upvote, downvote, or coordinate engagement on anything.
+- Not a karma-buying service. There is no upvote exchange, no fake account network, no engagement pod.
+
+
+HOW IT WORKS
+
+1. Sign in with your Webmatrices account once. The extension confirms your Pro license against webmatrices.com on each popup open.
+2. Pick your AI provider in settings and paste your own API key. The key is stored locally in chrome.storage and never leaves your device except to call the provider you selected.
+3. On any Reddit comment, click Karma Farm. The extension reads the parent comment, calls your AI provider with that context, and drafts a reply you can edit before posting.
+4. On a subreddit feed, open Karma Farm to draft a post that fits the sub's rules.
+
+
+PRICING
+
+Webmatrices Pro: $9.99 one-time, unlimited use of Karma Farm. No subscription, no free tier. The license is checked against webmatrices.com on each session, but the AI traffic uses your own key, so there is no per-message cost from us.
+
+
+PRIVACY
+
+- Your AI provider API key is stored locally in chrome.storage.local on your device. It is sent only to the provider you selected (Groq, OpenAI, Together, OpenRouter, Gemini, or your local Ollama / LM Studio), never to Webmatrices, never to any third party.
+- The comment or post you are replying to is read from the Reddit DOM and sent to your chosen AI provider as context for the draft. It is not stored on any Webmatrices server.
+- Webmatrices only sees: an authenticated session for your Webmatrices account, and a license-validation request. No Reddit content, no AI prompts, no draft text, no API keys.
+- The extension does not read your Reddit DMs, your subscribed subs list, your vote history, or your account settings.
+- Full privacy policy: https://webmatrices.com/privacy
+
+
+SINGLE PURPOSE
+
+Karma Farm is an AI-assisted writing tool for reddit.com and old.reddit.com. It adds a Compose button to comment and post inputs that drafts a suggested reply or post body using the user's chosen AI provider. The user reviews and edits every draft before clicking Submit themselves. The extension does not auto-post, vote, follow, message, or modify any other Reddit account state.
+
+
+ABOUT WEBMATRICES
+
+Webmatrices builds browser tools for people who live on the open web. One account, one quota, every extension. Visit https://webmatrices.com to manage your subscription or see the rest of the toolkit.
+
+Questions, bug reports, feature ideas: hello@webmatrices.com
+
+
+────────────────────────────────────────
+CATEGORY
+────────────────────────────────────────
+Productivity
+
+
+────────────────────────────────────────
+LANGUAGE
+────────────────────────────────────────
+English (United States)
+
+
+================================================================
+PRIVACY TAB
+================================================================
+
+
+────────────────────────────────────────
+SINGLE PURPOSE DESCRIPTION  (max 1,000 chars)
+────────────────────────────────────────
+Karma Farm is an AI-assisted writing tool for reddit.com and old.reddit.com. It adds a Compose button to Reddit's comment reply boxes and post editors that drafts a suggested reply or post body using the AI provider the user has configured (Groq, OpenAI, Together, OpenRouter, Gemini, or a local Ollama / LM Studio instance) with the user's own API key. The user reviews and edits every draft before manually clicking Submit. The extension does not auto-post, upvote, downvote, follow, message, read DMs, or modify any other Reddit account state. It does not proxy AI traffic through Webmatrices; the only Webmatrices server contact is a periodic license-validation request scoped to the user's Webmatrices Pro subscription.
+
+
+────────────────────────────────────────
+PERMISSION JUSTIFICATIONS  (max 1,000 chars each)
+────────────────────────────────────────
+
+storage:
+Persists the user's local preferences in chrome.storage.local: which AI provider they selected, their stored API key for that provider (so they don't have to paste it every popup open), the persona/voice settings, per-subreddit tone-calibration cache, brand-mention rules, and a per-subreddit karma tracker. 72 call sites across background.js, popup.js, modules/ai.js, modules/generate.js, modules/memory.js, and modules/sub-tracker.js. Without storage, every popup open would reset the entire configuration and force the user to re-enter their API key. All data stays on the user's device; none of it is synced or transmitted anywhere except to the AI provider the user has explicitly chosen.
+
+activeTab:
+The popup uses the active tab to know which Reddit page the user is on (a post page vs a subreddit feed) and therefore which composer flow to surface. activeTab grants temporary access only to the tab the user just clicked the extension icon on, scoped to that single popup session. The extension does not enumerate other tabs, read content from tabs the user is not actively using, or move / close tabs.
+
+scripting:
+chrome.scripting.executeScript injects content.js into the current Reddit tab on demand when the user actively clicks Generate / Get post ideas in the popup. The injected script reads the parent comment or post DOM so the AI provider has the right context to draft against, then unloads. 10 call sites total, all gated by an explicit user click in the popup. The extension never injects scripts into any non-Reddit site, never on page load, and never without that explicit click.
+
+notifications:
+Draft generation can take 3 to 10 seconds depending on the AI provider and model the user chose. When the draft completes, the extension fires a single chrome.notifications.create so the user knows their draft is ready (especially if they tabbed away while waiting). 3 call sites in background.js + modules/op-lifecycle.js, used only for operation-completion alerts the user requested. The extension never uses notifications for marketing, promotional content, or unsolicited messages.
+
+
+Host permission justification:
+- reddit.com and old.reddit.com: the only sites the extension reads or writes content on. content.js (injected on-demand via chrome.scripting) reads the comment or post the user is replying to so the AI has context, and writes the generated draft into Reddit's own reply textarea for the user to review.
+- api.groq.com, api.openai.com, api.together.xyz, openrouter.ai, generativelanguage.googleapis.com: optional AI provider endpoints. The user picks ONE provider in settings and supplies their own API key. The extension calls only that provider from the user's browser. No default provider, no shared key. The full list is declared because the user can switch providers at any time.
+- localhost:11434, localhost:1234, 127.0.0.1:11434, 127.0.0.1:1234: local LLM endpoints for users running Ollama or LM Studio on their own machine. Declared only because some users prefer fully-local inference; if the user selects a cloud provider, no localhost traffic occurs.
+- webmatrices.com: license check only. The extension fetches /api/extension/validate on popup open to confirm an active Webmatrices Pro subscription. No AI traffic, no Reddit content, no draft text, and no API keys are ever sent to webmatrices.com.
+
+
+────────────────────────────────────────
+ARE YOU USING REMOTE CODE?
+────────────────────────────────────────
+No, I am not using remote code.
+
+All JavaScript executed by the extension is bundled inside the uploaded .zip. The extension makes HTTPS requests to AI providers (for draft generation) and to webmatrices.com (for license check), but those are data requests, not remote-code execution. There are no <script src=external>, no eval, no import() of external modules, no WebAssembly fetched at runtime, and no dynamically loaded code from any of the AI provider endpoints.
+
+
+================================================================
+DATA USAGE
+================================================================
+
+
+CHECK these boxes:
+
+  [x] Personally identifiable information
+      (The user signs in with their Webmatrices account, which is
+       associated with an email address on webmatrices.com. The
+       extension reads the auth session via a license-check fetch.)
+
+  [x] Authentication information
+      (Two separate credentials are handled: (1) the Webmatrices
+       session cookie used for the license check, and (2) the user's
+       own AI provider API key stored locally in chrome.storage.local
+       and sent only to the provider the user selected.)
+
+  [x] Website content
+      (The parent Reddit comment or post the user is replying to is
+       read from the Reddit DOM and sent to the user's chosen AI
+       provider as context for the draft. Content stays on the path
+       between the user's browser and the user's chosen AI provider.)
+
+LEAVE UNCHECKED:
+
+  [ ] Health information
+  [ ] Financial and payment information
+  [ ] Personal communications
+      (The extension does not read Reddit DMs / private messages.
+       It operates only on public comments and posts.)
+  [ ] Location
+  [ ] Web history
+  [ ] User activity
+      (No click logging, no mouse/scroll tracking, no analytics
+       beacons. The only network traffic is to the user's chosen AI
+       provider and to webmatrices.com for the license check.)
+
+
+CERTIFY all three disclosures (required):
+
+  [x] I do not sell or transfer user data to third parties, outside of
+      the approved use cases.
+  [x] I do not use or transfer user data for purposes that are
+      unrelated to my item's single purpose.
+  [x] I do not use or transfer user data to determine creditworthiness
+      or for lending purposes.
+
+
+────────────────────────────────────────
+PRIVACY POLICY URL  (required because we collect auth + content + an API key)
+────────────────────────────────────────
+https://webmatrices.com/privacy

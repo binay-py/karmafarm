@@ -3512,32 +3512,53 @@ document.addEventListener("DOMContentLoaded", async () => {
     personaEmpty.style.display = "none";
 
     personas.forEach((p) => {
+      // Saved persona uses the same visual shape as a suggested card —
+      // single source of style for the persona surface. Header has name +
+      // sub chip + Delete; body shows the verbatim sample comments.
       const card = document.createElement("div");
-      card.className = "persona-card";
+      card.className = "persona-suggest-card";
 
-      const info = document.createElement("div");
-      info.className = "persona-card-info";
-      const nameEl = document.createElement("div");
-      nameEl.className = "persona-card-name";
-      nameEl.textContent = p.name;
-      const detail = document.createElement("div");
-      detail.className = "persona-card-detail";
-      detail.textContent = [p.age ? "Age " + p.age : "", p.description].filter(Boolean).join(" · ") || "No description";
-      info.appendChild(nameEl);
-      info.appendChild(detail);
+      const head = document.createElement("div");
+      head.className = "persona-suggest-head";
+      const name = document.createElement("span");
+      name.className = "persona-suggest-name";
+      name.textContent = p.name;
+      head.appendChild(name);
 
+      const fit = document.createElement("span");
+      fit.className = "persona-suggest-fit";
+      fit.textContent = p.sub ? `r/${p.sub}` : "";
+      head.appendChild(fit);
+
+      const actions = document.createElement("div");
+      actions.className = "persona-suggest-actions";
       const delBtn = document.createElement("button");
-      delBtn.className = "act-btn";
-      delBtn.textContent = "Delete";
+      delBtn.className = "dismiss";
+      delBtn.textContent = "✕";
+      delBtn.title = "Delete this persona";
       delBtn.addEventListener("click", async () => {
         await removePersona(p.id);
         showToast("Deleted.");
+        renderPersonaChips();
         refreshPersonaList();
-        populatePersonaSelect();
       });
+      actions.appendChild(delBtn);
+      head.appendChild(actions);
 
-      card.appendChild(info);
-      card.appendChild(delBtn);
+      card.appendChild(head);
+
+      if (Array.isArray(p.samples) && p.samples.length) {
+        const samplesEl = document.createElement("div");
+        samplesEl.className = "persona-suggest-samples";
+        p.samples.forEach((s) => {
+          const line = document.createElement("blockquote");
+          line.className = "persona-suggest-sample";
+          line.textContent = String(s || "");
+          samplesEl.appendChild(line);
+        });
+        card.appendChild(samplesEl);
+      }
+
       personaListEl.appendChild(card);
     });
   }
@@ -4706,9 +4727,20 @@ document.addEventListener("DOMContentLoaded", async () => {
         showToast(`Couldn't save: ${e?.message || e}`);
         return;
       }
-      populatePersonaSelect();
+      // Refresh BOTH UIs that show personas: the inline dropdown chip row
+      // on the Generate tab, and the persistent list in Settings. Without
+      // the refresh, the persona is in storage but the user sees an empty
+      // "No personas yet" panel because the list view never re-rendered.
+      renderPersonaChips();
+      refreshPersonaList();
       showToast(`Saved "${p.name}"`);
-      card.style.opacity = "0.6";
+      // Fade + remove the suggested card so the user has ONE place to see
+      // their personas. The same persona now lives in the Settings list
+      // and the dropdown — no duplication, no confusion about "saved" vs
+      // "shown above".
+      card.style.transition = "opacity 200ms ease";
+      card.style.opacity = "0";
+      setTimeout(() => card.remove(), 220);
     });
     const dismissBtn = document.createElement("button");
     dismissBtn.textContent = "✕";

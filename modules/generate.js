@@ -306,9 +306,9 @@ export function parseResults(raw, mode) {
 
 export async function handleGenerate({
   subreddit, topic, mode, personaId,
-  // Optional intent override from the UI: 'react' (default) | 'ask' | 'promote'.
-  // Legacy callers still send `flavor: 'promote'` — treated as intent='promote'.
-  intent, flavor,
+  // From the UI: 'react' (default) | 'ask' | 'promote'. Anything else
+  // (or omitted) is normalized to 'react' at the call site.
+  intent,
   // Optional free-form user refinement ("make it shorter").
   userIntent,
   // Promote project context — projectId resolves to a project record; the
@@ -346,14 +346,11 @@ export async function handleGenerate({
       };
     }
 
-    // Resolve intent. Legacy callers send flavor='promote'; new ones send
-    // intent directly. Falls back to 'react' for everything else.
+    // Resolve intent. 'react' is the safe default for any unknown value.
     const resolvedIntent =
       intent === "ask" || intent === "promote" || intent === "react"
         ? intent
-        : flavor === "promote"
-          ? "promote"
-          : "react";
+        : "react";
 
     // Load project for promote intent. The pitch + URL get rendered into
     // the prompt so the model has concrete content to mention naturally.

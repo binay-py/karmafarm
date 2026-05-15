@@ -360,7 +360,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   // ===== DOM refs =====
   const tabBtns = document.querySelectorAll(".tab-btn");
   const tabContents = document.querySelectorAll(".tab-content");
-  const modeBtns = document.querySelectorAll(".mode-btn");
   const generateBtn = document.getElementById("generate-btn");
   const subredditInput = document.getElementById("subreddit");
   const topicInput = document.getElementById("topic");
@@ -1047,55 +1046,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // ===== Read Page =====
   // The header refresh button was removed in favor of the auto-aware
   // popup (chrome.tabs onActivated/onUpdated listeners re-run readPage
-  // automatically). setReadPageState used to drive that button's
-  // appearance — now a no-op kept for callsite back-compat. Stripping
-  // the calls themselves would be churn for zero gain.
-  function setReadPageState() { /* button removed; auto-aware */ }
-
-  /**
-   * Enable / disable mode buttons based on what's actually doable on the
-   * current page. Rules:
-   *   · Comment mode requires a discussion (allComments > 0) AND not on a
-   *     submit page (where you're creating, not replying).
-   *   · On a submit page, Titles + Post are the relevant choices.
-   *   · Off-Reddit / subreddit listings: Titles + Post; Comment disabled.
-   * If the active mode just became unavailable, auto-fall back to Post.
-   */
-  function applyModeAvailability(data) {
-    const commentBtn = document.querySelector('[data-mode="comment"]');
-    if (!commentBtn) return;
-
-    const hasDiscussion = !!(data?.allComments && data.allComments.length > 0);
-    const onSubmit = !!(data?.isSubmitPage || data?.isSubredditLanding);
-    const commentAvailable = hasDiscussion && !onSubmit;
-
-    if (commentAvailable) {
-      commentBtn.disabled = false;
-      commentBtn.style.opacity = "";
-      commentBtn.style.pointerEvents = "";
-      commentBtn.removeAttribute("title");
-    } else {
-      commentBtn.disabled = true;
-      commentBtn.style.opacity = "0.4";
-      commentBtn.style.pointerEvents = "none";
-      commentBtn.title = onSubmit
-        ? "On a submit page. Comment mode isn't applicable here."
-        : "No comment thread on this page.";
-
-      // Currently in Comment mode but it's no longer available — switch
-      // to Post so the user isn't stuck staring at quick-reaction buttons
-      // for nothing to reply to.
-      if (currentMode === "comment") {
-        const postBtn = document.querySelector('[data-mode="post"]');
-        if (postBtn) {
-          modeBtns.forEach((b) => b.classList.remove("active"));
-          postBtn.classList.add("active");
-          currentMode = "post";
-          updateQuickReactionsVisibility?.();
-        }
-      }
-    }
-  }
+  // automatically). No status flag plumbing — the popup just re-reads.
 
   // Retry chain for Reddit's lazy comment hydration. The URL settles
   // before the comment shreddit elements are rendered into the DOM, so
@@ -1146,13 +1097,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       clearEmptyCommentsRetry();
       _emptyCommentsRetryCount = 0;
     }
-    setReadPageState('reading', 'Reading page…');
 
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
       if (!tab?.url || !tab.url.match(/^https?:\/\/(www\.|old\.|new\.|sh\.)?reddit\.com\//)) {
-        setReadPageState('errored', 'Not a Reddit page');
         return;
       }
 
@@ -1163,7 +1112,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       const data = results?.[0]?.result;
       if (!data || (!data.topicContext && !data.isSubmitPage && !data.isSubredditLanding)) {
-        setReadPageState('errored', 'Could not read page');
         return;
       }
 
@@ -1180,12 +1128,6 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (inCreatePostContext) {
         isFullPostMode = true;
         currentMode = "fullpost";
-        // Dim mode buttons and show fullpost label
-        modeBtns.forEach((b) => {
-          b.classList.remove("active");
-          b.style.opacity = "0.4";
-          b.style.pointerEvents = "none";
-        });
         // Clear useless topic, keep subreddit
         topicInput.value = "";
         topicInput.placeholder = "What do you want to post about?";
@@ -1194,12 +1136,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         // Button label is centralized — defers to updateUserIntentPlaceholder
         // so "Regenerate" sticks when results already exist on screen.
         try { updateUserIntentPlaceholder?.(); } catch (_) {}
-        // Done — skip comment processing
-        setReadPageState(
-          'loaded',
-          'Refresh',
-          data.subreddit ? `r/${data.subreddit} · Full Post Mode` : 'Full Post Mode'
-        );
         checkSubredditRules();
         updateQuickReactionsVisibility();
         refreshMemoryIndicator();
@@ -1218,18 +1154,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       // Reset fullpost mode when on a non-submit page
       if (isFullPostMode) {
         isFullPostMode = false;
-        modeBtns.forEach((b) => {
-          b.style.opacity = "";
-          b.style.pointerEvents = "";
-        });
         try { updateUserIntentPlaceholder?.(); } catch (_) {}
       }
 
       // Smart default mode based on page type. The user opened the popup on
-      // a post or comment page, so they're almost certainly writing a reply,
-      // not brainstorming titles. Switching to Comment mode means zero clicks
-      // before they're in the right place. (The mode-bar is gone — we set
-      // currentMode directly now.)
+      // a post or comment page, so they're almost certainly writing a reply.
       if (data.isCommentPermalink || data.postTitle) {
         currentMode = "comment";
       }
@@ -1238,15 +1167,6 @@ document.addEventListener("DOMContentLoaded", async () => {
       isUserOP = !!(data.loggedInUser && data.opUsername && data.loggedInUser === data.opUsername);
 
       renderCommentsFromPageData(data);
-
-      // Comment mode only makes sense when there's actually a comment thread
-      // on the page. On subreddit listings, submit pages, search results,
-      // user profiles — there's nothing to reply to. Disable the Comment
-      // mode button and auto-switch the active mode away from comment when
-      // it's no longer applicable.
-      applyModeAvailability(data);
-
-      setReadPageState('loaded', 'Refresh', data.subreddit ? `r/${data.subreddit}` : 'Loaded');
 
       // Swap the subreddit input for the read-only context card (sub + post title).
       renderContextCard(data);
@@ -1274,7 +1194,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       // shreddit elements haven't hydrated yet — silently re-scrape.
       maybeScheduleCommentsRetry(data);
     } catch (err) {
-      setReadPageState('errored', 'Error reading page');
+      /* readPage failed — silent; popup remains in last good state */
     }
   }
 
@@ -1333,10 +1253,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   // the stance chip the user clicks carries the promo style on it.
   // These vars are written when a style chip fires doGenerate so the
   // existing handleGenerate plumbing keeps working unchanged.
-  // Flavor is now driven by the "Promote my thing" checkbox — independent
+  // Intent is driven by the "Promote my thing" checkbox — independent
   // of which persona is picked. Any voice can promote when the box is
-  // checked; the persona's `voice` field still owns register/slang/casing.
-  let currentFlavor = "context";
+  // checked; the persona's samples still own register/slang/casing.
+  let currentIntent = "react";
   let currentPromoStyle = "subtle";
   let activeProject = null;       // resolved at generate time from inline picker or activeProjectId
   let activeRules = null;
@@ -1365,7 +1285,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   async function checkPromoSoftBlock() {
-    if (currentFlavor !== "promote") return true;
+    if (currentIntent !== "promote") return true;
     if (currentPromoStyle === "direct" && rulesForbidPromotion()) {
       const ok = confirm(
         `r/${rulesFetchedForSub} has rules against self-promotion.\n\nPick a Subtle/Story stance to stay safe, or click OK to override (risk of removal/ban).`
@@ -1375,8 +1295,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     return true;
   }
 
-  window.__kfGetActiveFlavor = () => ({
-    flavor: currentFlavor,
+  window.__kfGetActiveIntent = () => ({
+    intent: currentIntent,
     promoStyle: currentPromoStyle,
     projectId: activeProject?.id || "",
   });
@@ -1543,8 +1463,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         // these with the same value later — harmless.
         prefillSubredditsFromUrl(tab.url);
         readPage();
-      } else {
-        setReadPageState('not-reddit', 'Not on Reddit', 'Open a Reddit page first');
       }
     } catch (_) {}
   })();
@@ -1638,12 +1556,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         "\n\n" + metaTag +
         "\n[REPLY TO THIS COMMENT by u/" + comment.author + " " + commenterLabel + "]: " + comment.text;
 
-      modeBtns.forEach((b) => b.classList.remove("active"));
-      const commentBtn = document.querySelector('[data-mode="comment"]');
-      if (commentBtn) {
-        commentBtn.classList.add("active");
-        currentMode = "comment";
-      }
+      currentMode = "comment";
     }
     updateQuickReactionsVisibility();
   }
@@ -1861,16 +1774,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  // ===== Mode Selector =====
-  modeBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      modeBtns.forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      currentMode = btn.dataset.mode;
-      updateQuickReactionsVisibility();
-    });
-  });
-
   // Auto-pick persona by sub. Each persona is tied to exactly one sub via
   // `p.sub` (set when the suggester mined it from that sub). The first
   // persona matching the current sub gets auto-selected; otherwise none.
@@ -1883,10 +1786,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     matches.sort((a, b) => (b.id > a.id ? 1 : -1));
     return matches[0];
   }
-
-  // populatePersonaSelect kept as a no-op for legacy callers (persona
-  // save/delete handlers still call it). Functions like a stub.
-  function populatePersonaSelect() { /* no-op */ }
 
   // ===== Feature #8: Quick Reactions =====
   function updateQuickReactionsVisibility() {
@@ -2105,7 +2004,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   async function syncProjectPickerVisibility() {
     const promoteOptions = document.getElementById("promote-options");
     if (!promoteOptions) return;
-    const promoting = currentFlavor === "promote";
+    const promoting = currentIntent === "promote";
     promoteOptions.style.display = promoting ? "" : "none";
     if (!promoting) return;
 
@@ -2151,7 +2050,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     // when the user first ticked "Promote my thing", and changing the
     // picker silently has no effect on the actual prompt — the wrong
     // pitch + URL get threaded into the LLM call.
-    if (currentFlavor === "promote") {
+    if (currentIntent === "promote") {
       activeProject = await resolveActiveProjectFromPicker();
     }
   });
@@ -2218,8 +2117,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   // explicitly hits Generate when they're ready. Earlier this handler
   // fired doGenerate() on change which surprised the user (touched the
   // dropdown → cooking started).
-  // Stance/mood select — pure voice steer. No flavor logic here anymore
-  // (the "Promote my thing" checkbox owns flavor independently of stance).
+  // Stance/mood select — pure voice steer. No intent logic here anymore
+  // (the "Promote my thing" checkbox owns intent independently of stance).
   personaStyleSelectEl?.addEventListener("change", () => {
     const rawValue = personaStyleSelectEl.value;
     if (rawValue === "" || rawValue == null) return;
@@ -2231,7 +2130,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (personaStyleDescEl) personaStyleDescEl.textContent = s.directive || "";
   });
 
-  // "Promote my thing" checkbox — toggles flavor. When ON, resolve the
+  // "Promote my thing" checkbox — toggles intent. When ON, resolve the
   // active project from the inline picker (or activeProjectId fallback)
   // and fetch rules for the soft-block check at generate time.
   const promoteCheckbox = document.getElementById("promote-checkbox");
@@ -2252,17 +2151,17 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   promoteCheckbox?.addEventListener("change", async () => {
     if (promoteCheckbox.checked) {
-      currentFlavor = "promote";
+      currentIntent = "promote";
       activeProject = await resolveActiveProjectFromPicker();
       if (!activeProject) {
         // Couldn't resolve — undo the toggle to keep state honest.
         promoteCheckbox.checked = false;
-        currentFlavor = "context";
+        currentIntent = "react";
         return;
       }
       await refreshRulesIfNeeded();
     } else {
-      currentFlavor = "context";
+      currentIntent = "react";
       activeProject = null;
     }
     await syncProjectPickerVisibility();
@@ -2290,52 +2189,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-  // ===== Improvement #11: Subreddit Presets =====
-  const SUBREDDIT_PRESETS = {
-    askreddit: { mode: "fullpost", tone: "default" },
-    showerthoughts: { mode: "fullpost", tone: "funny" },
-    unpopularopinion: { mode: "fullpost", tone: "controversial" },
-    todayilearned: { mode: "fullpost", tone: "informative" },
-    tifu: { mode: "post", tone: "funny" },
-    amitheasshole: { mode: "post", tone: "default" },
-    nosleep: { mode: "post", tone: "default" },
-    writingprompts: { mode: "post", tone: "default" },
-    funny: { mode: "fullpost", tone: "funny" },
-    memes: { mode: "fullpost", tone: "funny" },
-    aww: { mode: "fullpost", tone: "wholesome" },
-    changemyview: { mode: "post", tone: "informative" },
-  };
-  let lastAppliedPreset = "";
-
-  function applySubredditPreset(sub) {
-    const key = sub.toLowerCase();
-    const preset = SUBREDDIT_PRESETS[key];
-    if (!preset || lastAppliedPreset === key) return;
-    lastAppliedPreset = key;
-
-    // Apply mode
-    modeBtns.forEach((b) => b.classList.remove("active"));
-    const targetBtn = document.querySelector(`[data-mode="${preset.mode}"]`);
-    if (targetBtn) {
-      targetBtn.classList.add("active");
-      currentMode = preset.mode;
-    }
-
-    // Tone presets were tied to the removed tone dropdown — sub memory
-    // carries community tone now, so the preset.tone is ignored.
-    updateQuickReactionsVisibility();
-    showToast("r/" + sub + ": auto-set to " + preset.mode.charAt(0).toUpperCase() + preset.mode.slice(1) + " mode");
-  }
-
-  // Reset preset tracking on manual mode/tone change
-  modeBtns.forEach((btn) => {
-    btn.addEventListener("click", () => { lastAppliedPreset = ""; });
-  });
-
   subredditInput?.addEventListener("input", () => {
     checkSubredditRules();
-    const sub = subredditInput.value.trim().replace(/^r\//, "");
-    if (sub) applySubredditPreset(sub);
     refreshMemoryIndicator();
     // Reset persona selection so the auto-pick re-runs for the new sub.
     pickedPersonaId = "";
@@ -2602,10 +2457,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (userIntent) topic += "USER INTENT: " + userIntent + "\n\n";
     if (pageContext) topic += pageContext;
 
-    // Phase 4: soft-block + flavor params
+    // Phase 4: soft-block + intent params
     const okPromo = await (window.__kfPromoSoftBlock?.() ?? Promise.resolve(true));
     if (!okPromo) return;
-    const flavorState = window.__kfGetActiveFlavor?.() || { flavor: "context" };
+    const intentState = window.__kfGetActiveIntent?.() || { intent: "react" };
 
     // Inject available flairs for fullpost mode — live scrape from page
     if (currentMode === "fullpost") {
@@ -2796,9 +2651,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         tone,
         personaId: personaId || undefined,
         reaction: reaction || undefined,
-        flavor: flavorState.flavor,
-        promoStyle: flavorState.flavor === "promote" ? flavorState.promoStyle : undefined,
-        projectId: flavorState.flavor === "promote" ? flavorState.projectId : undefined,
+        intent: intentState.intent,
+        promoStyle: intentState.intent === "promote" ? intentState.promoStyle : undefined,
+        projectId: intentState.intent === "promote" ? intentState.projectId : undefined,
         // Thread continuity — when the user is on a Reddit post page,
         // memory will append this generation as a thread interaction.
         threadId: lastPageData?.threadId || null,
@@ -3479,7 +3334,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     showToast("Persona saved!");
     refreshPersonaList();
-    populatePersonaSelect();
   });
 
   // Local UI-refresh helper. Used to be called loadPersonas() but that

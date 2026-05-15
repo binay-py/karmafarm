@@ -619,6 +619,7 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
     `- mod stickied / announcement-style comments`,
     `- comments containing em-dashes (—) — real Reddit users on phones don't type those; an em-dash is the strongest AI tell on the platform`,
     `- comments using " - " (space hyphen space) between clauses as if it were a dash. Compound words like "well-known" are fine; mid-sentence " - " is not`,
+    `- any comment that STARTS with "Honestly," or "Honestly" as its first word. This is the strongest AI-comment opener on Reddit in 2026 — picking even one sample that leads with it teaches every reply this persona ever drafts to do the same. The word "honestly" mid-sentence is fine; only the OPENER position is poisoned.`,
     `- comments using these canonical AI-on-Reddit openers / phrasings: "lurking on this subreddit", "long time lurker", "labor of love", "been a journey", "made me smile", "this made me close my laptop", "game-changer", "amazing community", "thanks for sharing"`,
     `- comments that read like polished marketing copy or LinkedIn posts (full sentences, smooth transitions, no fragments, no typos, perfect capitalization). Real Redditors typing fast leave artifacts.`,
     ``,

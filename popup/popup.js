@@ -496,7 +496,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
         await chrome.storage.local.set({ onboardingDone: true });
         overlay.style.display = "none";
-        showToast(`${def.name} saved — you're ready to generate.`);
+        showToast(`${def.name} saved. You're ready to generate.`);
       } catch (e) {
         showToast("Save failed: " + (e?.message || e));
       }
@@ -1043,7 +1043,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       commentBtn.style.opacity = "0.4";
       commentBtn.style.pointerEvents = "none";
       commentBtn.title = onSubmit
-        ? "On a submit page — Comment mode isn't applicable here."
+        ? "On a submit page. Comment mode isn't applicable here."
         : "No comment thread on this page.";
 
       // Currently in Comment mode but it's no longer available — switch
@@ -1394,7 +1394,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       onStaleRunning: () => {
         if (loadingEl) loadingEl.style.display = "none";
         if (generateBtn) generateBtn.disabled = false;
-        showError("Last generation didn't finish — click Generate to retry.");
+        showError("Last generation didn't finish. Click Generate to retry.");
       },
       onDone: (rec) => {
         if (!Array.isArray(rec.results) || !rec.results.length) return;
@@ -1423,7 +1423,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       },
       onStaleRunning: () => {
         setPostIdeasFetching(false);
-        showToast("Last idea fetch didn't finish — click again to retry.");
+        showToast("Last idea fetch didn't finish. Click again to retry.");
       },
       onDone: (rec) => {
         const cur = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
@@ -1448,7 +1448,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       onStaleRunning: () => {
         const btn = document.getElementById("persona-quick-gen-btn");
         if (btn) { btn.disabled = false; btn.textContent = "quick generate persona"; }
-        showToast("Last persona generation didn't finish — click to retry.");
+        showToast("Last persona generation didn't finish. Click to retry.");
       },
       onDone: (rec) => {
         const btn = document.getElementById("persona-quick-gen-btn");
@@ -1936,8 +1936,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     let placeholder;
     if (all.length === 0) {
       placeholder = primary.length === 0 && otherSubs.length > 0
-        ? `No personas for r/${currentSub} — click "+ other personas"`
-        : "No personas yet — try Suggest";
+        ? `No personas for r/${currentSub}. Click "+ other personas"`
+        : "No personas yet. Try Suggest.";
     } else {
       placeholder = `Select persona (${all.length})`;
     }
@@ -2076,7 +2076,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (ids.length === 0) {
         const opt = document.createElement("option");
         opt.value = "";
-        opt.textContent = "No projects — add one in Settings →";
+        opt.textContent = "No projects. Add one in Settings →";
         personaProjectPicker.appendChild(opt);
       } else {
         ids.forEach((id) => {
@@ -2134,7 +2134,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           const has = Array.isArray(persona.styles) ? persona.styles.length : 0;
           if (stanceCountBadge) stanceCountBadge.textContent = String(has);
           personaStyleDescEl.textContent =
-            `"${persona.name}" has ${has} usable stance${has === 1 ? "" : "s"} (need 4). Re-run Suggest — the suggester now generates richer directives.`;
+            `"${persona.name}" has ${has} usable stance${has === 1 ? "" : "s"} (need 4). Re-run Suggest. The suggester now generates richer directives.`;
         }
         if (wrap) wrap.style.display = "none";
         return;
@@ -2272,7 +2272,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     // Tone presets were tied to the removed tone dropdown — sub memory
     // carries community tone now, so the preset.tone is ignored.
     updateQuickReactionsVisibility();
-    showToast("r/" + sub + " — auto-set to " + preset.mode.charAt(0).toUpperCase() + preset.mode.slice(1) + " mode");
+    showToast("r/" + sub + ": auto-set to " + preset.mode.charAt(0).toUpperCase() + preset.mode.slice(1) + " mode");
   }
 
   // Reset preset tracking on manual mode/tone change
@@ -2478,8 +2478,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     const haveResults = Array.isArray(lastDisplayedResults) && lastDisplayedResults.length > 0;
     if (userIntentInput) {
       userIntentInput.placeholder = haveResults
-        ? "Add refinement (e.g. make it shorter, more snarky) — or leave empty to re-roll"
-        : "Your idea / angle / hot take (optional — leave empty to let the AI infer)";
+        ? "Add refinement (e.g. make it shorter, more snarky) or leave empty to re-roll"
+        : "Your idea / angle / hot take (optional, leave empty to let the AI infer)";
     }
     if (generateBtn) {
       // "Regenerate" once we have results, regardless of mode. Without
@@ -2506,14 +2506,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     // Persona is required — voice authority comes from there. UI-level
     // guard avoids the round-trip; the backend enforces this too.
     if (!pickedPersonaId) {
-      showError("Pick a persona first — that's the voice for the generation.");
+      showError("Pick a persona first. That's the voice for the generation.");
       return;
     }
     // Stance is the persona's specific directive for THIS generation.
     // Required whenever the picker is visible (comment + fullpost modes).
     const stanceRequired = currentMode === "comment" || currentMode === "fullpost";
     if (stanceRequired && !selectedReaction) {
-      showError("Pick a stance — it's the persona's directive for this reply.");
+      showError("Pick a stance. It's the persona's directive for this reply.");
       return;
     }
 
@@ -2940,7 +2940,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         primaryBtn = mkBtn("Post to Reddit", "primary cta-full", async () => {
           await stashPendingPaste({ body: text });
           await copyToClipboard(text);
-          showToast("Opening Reddit — filling body…");
+          showToast("Opening Reddit, filling body…");
           await openExternal(
             "https://www.reddit.com/r/" + encodeURIComponent(sub) + "/submit"
           );
@@ -3246,7 +3246,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const result = results?.[0]?.result;
       if (result?.success) {
         btn.textContent = "Filled!";
-        showToast("Comment filled — review and submit on Reddit.");
+        showToast("Comment filled. Review and submit on Reddit.");
         if (lastPageData?.threadId && lastPageData?.threadPost) {
           chrome.runtime.sendMessage({
             type: "memoryMarkFilled",
@@ -3300,7 +3300,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     // Warn after threshold
     if (sessionReplyCount >= REPLY_WARN_AFTER) {
-      showToast("Careful — " + sessionReplyCount + " replies this session. Space them out!");
+      showToast("Careful: " + sessionReplyCount + " replies this session. Space them out!");
     }
 
     btn.disabled = true;
@@ -3730,7 +3730,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       row.className = "sub-memory-item";
       const dot = document.createElement("span"); dot.className = "dot"; dot.textContent = "·";
       const txt = document.createElement("span"); txt.className = "txt";
-      txt.innerHTML = `<b>${escHtml(f.name || "")}</b>${f.structure ? " — " + escHtml(f.structure) : ""}`;
+      txt.innerHTML = `<b>${escHtml(f.name || "")}</b>${f.structure ? " · " + escHtml(f.structure) : ""}`;
       row.appendChild(dot);
       row.appendChild(txt);
       parent.appendChild(row);
@@ -4126,7 +4126,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (def.needsUrl) aiAddUrl.value = entry.url || "";
     aiAddKey.value = "";
     aiAddKey.placeholder = entry.hasKey
-      ? `Saved key ${entry.keyTail || ""} — leave blank to keep`
+      ? `Saved key ${entry.keyTail || ""}. Leave blank to keep`
       : (def.keyHint || "API key");
     setTimeout(() => aiAddModel.focus(), 0);
   }

@@ -71,6 +71,22 @@ import {
 // produce a real Reddit comment or they don't, and the user decides.
 // ============================================================
 
+// Universal AI tells — patterns that leak "an LLM wrote this" on Reddit
+// regardless of persona, sub, or intent. Kept as an in-prompt block (not
+// per-persona rules) because they're not voice-dependent: no real Reddit
+// commenter has " - " mid-sentence in their style, and no persona benefits
+// from a "Honestly,"-led reply. Listed by category, not as commands ("avoid
+// X" rather than "do not X") because negative instructions in commanding
+// voice push the model to acknowledge them ("I'll avoid starting with
+// Honestly") which then leaks into output.
+const AVOID_BLOCK =
+  "AVOID (universal AI tells — these patterns out the comment as LLM-written even when the rest reads natural):\n" +
+  "- starting the reply with \"Honestly,\" or \"Honestly\" as the first word. Mid-sentence is fine.\n" +
+  "- the hyphen character \"-\" used as punctuation between clauses, in ANY form: \" - \" (with spaces), \"-\" (no spaces), or at the start/end of a clause. Real Reddit users use a period, comma, or just a new sentence. Compound words like \"well-known\", \"long-term\", \"self-promotion\" are the ONLY allowed use of \"-\" — if it's not joining two words into one term, don't use it.\n" +
+  "- em-dashes (—). Real Reddit users on phones don't type those.\n" +
+  "- polished, essay-style writing: clean grammar end to end, every sentence complete, formal connectors like \"Furthermore\", \"Additionally\", \"Moreover\", \"In conclusion\", \"That said,\". Real Reddit comments are messier — sentence fragments, lowercase starts, dropped articles, run-on thoughts, casual swears where the samples have them. Match the samples; when in doubt, less polish.\n" +
+  "- replies longer than the samples. If the samples average 30 words, a 100-word reply is too long. Default to a 1-3 sentence reaction; only go longer if the target genuinely needs more (a question that requires explanation, a story being responded to in kind).";
+
 // Per-mode tail. Everything else in the prompt is identical across modes.
 //
 // Each hint is a POSITIVE FORMAT EXAMPLE, not an instruction. Telling an LLM
@@ -135,19 +151,6 @@ function intentLine(intent, project, promoStyle) {
   return "INTENT: react authentically. No agenda, just a Reddit comment.";
 }
 
-// Persona-level directives the user typed for this voice. Rendered as a
-// short bullet list so the model treats each line as a hard constraint
-// rather than a continuous paragraph. Filtered + capped upstream by
-// normalizeRules() in persona-store.
-function formatPersonaRulesBlock(rules) {
-  const cleaned = rules.map((r) => String(r || "").trim()).filter(Boolean);
-  if (cleaned.length === 0) return "";
-  return [
-    "RULES (this voice always follows these — user-defined for this persona):",
-    ...cleaned.map((r) => `- ${r}`),
-  ].join("\n");
-}
-
 function formatProjectBlock(project) {
   if (!project || !project.pitch) return "";
   const lines = ["PROJECT (what you built, mention naturally in the reply):"];
@@ -181,10 +184,6 @@ export function buildPrompt({
   subRules,
   project,
   promoStyle,
-  // Per-persona user-typed directives, e.g. "do not start with 'Honestly'",
-  // "keep replies under 50 words". Optional — empty array means no RULES
-  // block in the prompt. These are user input, not rules we invented.
-  personaRules,
 }) {
   const sections = [
     "TARGET:",
@@ -193,10 +192,6 @@ export function buildPrompt({
     "VOICE SAMPLES (real upvoted Reddit comments — imitate sentence shape, slang, casing, length, punctuation):",
     formatSamples(samples),
   ];
-
-  if (Array.isArray(personaRules) && personaRules.length) {
-    sections.push("", formatPersonaRulesBlock(personaRules));
-  }
 
   if (intent === "promote" && project?.pitch) {
     sections.push("", formatProjectBlock(project));
@@ -216,6 +211,7 @@ export function buildPrompt({
     sections.push("", `AVAILABLE FLAIRS: ${availableFlairs}. Pick exactly one or write "None".`);
   }
 
+  sections.push("", AVOID_BLOCK);
   sections.push("", FORMAT_HINTS[mode] || FORMAT_HINTS.comment);
 
   return sections.join("\n");
@@ -411,7 +407,6 @@ export async function handleGenerate({
       subRules,
       project: resolvedIntent === "promote" ? project : null,
       promoStyle: resolvedIntent === "promote" ? promoStyle : undefined,
-      personaRules: Array.isArray(persona.rules) ? persona.rules : [],
     });
 
     const raw = await llmCall(prompt);
@@ -700,23 +695,13 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
   // Shape into the persona schema. The user is the final filter — anything
   // that survives the LLM's clustering is offered for saving; the user
   // picks the ones they want. No regex post-validation.
-  // Universal rules appended to every persona. We deliberately do NOT let
-  // the LLM generate per-persona rules anymore — that produced vibes-based
-  // directives like "express gratitude" / "use enthusiastic language" /
-  // "avoid complex thoughts" that pollute downstream reply outputs (worst
-  // case: "share personal goals and experiences" pushes the model toward
-  // inventing a fake personal history, the cancer-tracker failure mode).
-  // The user can still remove this rule via ✕ on the persona card if they
-  // want zero rules on a particular voice.
-  const UNIVERSAL_RULES = ["do not start with 'Honestly'"];
-
   const personas = parsed
     .map((p) => {
       const name = String(p?.name || "").trim().slice(0, 30);
       const samples = Array.isArray(p?.samples)
         ? p.samples.map((s) => String(s || "").trim()).filter((s) => s.length >= 8)
         : [];
-      return { name, sub, samples, rules: [...UNIVERSAL_RULES] };
+      return { name, sub, samples };
     })
     .filter((p) => p.name && p.samples.length >= 1)
     .slice(0, 6);

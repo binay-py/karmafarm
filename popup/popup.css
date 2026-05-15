@@ -1673,58 +1673,6 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 .persona-suggest-sample::before {
   content: "";
 }
-.persona-rules {
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border);
-}
-.persona-rules-head {
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--text2);
-  margin-bottom: 4px;
-}
-.persona-rules-list {
-  list-style: none;
-  padding: 0;
-  margin: 0 0 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.persona-rule-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--text);
-  background: var(--surface);
-  border-radius: 3px;
-  padding: 3px 6px;
-}
-.persona-rule-text {
-  flex: 1;
-  line-height: 1.35;
-}
-.persona-rule-del {
-  width: 18px;
-  height: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  background: transparent;
-  color: var(--text2);
-  cursor: pointer;
-  font-size: 11px;
-  border-radius: 3px;
-}
-.persona-rule-del:hover {
-  background: var(--accent);
-  color: #fff;
-}
 .persona-suggest-fit {
   font-size: 10px;
   color: var(--text2);

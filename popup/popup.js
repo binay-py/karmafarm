@@ -384,14 +384,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Auto-detected OP status (no manual toggle)
   let isUserOP = false;
 
-  // Tone, persona, and bulk-mode dropdowns were removed in favor of
-  // memory-driven inference (tone from sub profile) and crossPost for
-  // multi-sub flows. The variables below are stubs so older callsites
-  // keep working without per-call refactors.
-  const toneSelect = null;
-  const personaSelect = null;
-  const bulkToggle = null;
-  const bulkHint = null;
   const quickReactions = document.getElementById("quick-reactions");
   const personaSelectEl = document.getElementById("persona-select");
   const personaDescEl = document.getElementById("persona-desc");
@@ -405,11 +397,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   let pickedPersonaId = "";
   const rulesWarning = document.getElementById("subreddit-rules-warning");
   const rulesText = document.getElementById("subreddit-rules-text");
-  // regen/refine row removed — composer drives both flows.
-  const regenRow = null;
-  const regenBtn = null;
-  const refineInput = null;
-  const refineBtn = null;
   // PRO badge in the header — webmatrices auth gate already passed by
   // the time popup.js gets here, so this is purely cosmetic.
   const proBadge = document.getElementById("pro-badge");
@@ -1138,7 +1125,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         try { updateUserIntentPlaceholder?.(); } catch (_) {}
         checkSubredditRules();
         updateQuickReactionsVisibility();
-        refreshMemoryIndicator();
         renderContextCard(data);
 
         // Show the post-ideas suggester button on subreddit landings.
@@ -1181,14 +1167,12 @@ document.addEventListener("DOMContentLoaded", async () => {
           post: data.threadPost,
         }).catch(() => {});
       }
-      refreshThreadBadge(data.threadId);
 
       // Check subreddit rules
       checkSubredditRules();
       // Update quick reactions visibility
       updateQuickReactionsVisibility();
       // Refresh memory indicator if the sub changed via readPage
-      refreshMemoryIndicator();
 
       // Lazy-comment retry: if we got a post but no comments, Reddit's
       // shreddit elements haven't hydrated yet — silently re-scrape.
@@ -2192,17 +2176,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   subredditInput?.addEventListener("input", () => {
     checkSubredditRules();
-    refreshMemoryIndicator();
     // Reset persona selection so the auto-pick re-runs for the new sub.
     pickedPersonaId = "";
     renderPersonaChips();
   });
-
-  // Memory indicator removed from the UI — the underlying memory
-  // system (distillation, sub-profile, prompt injection) still
-  // runs server-side; we just no longer expose it to the user.
-  function refreshMemoryIndicator() { /* no-op — indicator removed */ }
-  function refreshThreadBadge() { /* no-op — indicator removed */ }
 
   // ===== Post ideas suggester (subreddit landing only) =====
   // Shows a "💡 Get post ideas" button on subreddit pages. Click → LLM
@@ -2682,7 +2659,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (generateBtn) generateBtn.textContent = "Regenerate";
 
         // Bump indicator — generation count just changed for this sub.
-        refreshMemoryIndicator();
         // Premium status comes from webmatrices.com auth now — no local
         // free-tier counter to refresh after a successful generation.
       }
@@ -3619,7 +3595,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         showToast("Cleared memory for r/" + sub);
         _subMemoryExpanded.delete(sub);
         renderSubMemoryCards();
-        refreshMemoryIndicator();
       } catch (_) {}
     });
     clearRow.appendChild(clearBtn);
@@ -4210,7 +4185,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
       await chrome.runtime.sendMessage({ type: "memorySetPrefs", patch });
       showMemoryStatus("Saved.", "success");
-      refreshMemoryIndicator();
     } catch (e) {
       showMemoryStatus("Save failed: " + (e?.message || e), "error");
     }
@@ -4231,7 +4205,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!confirm("Wipe ALL memory? (episodic + sub profiles + thread). History stays.")) return;
     await chrome.runtime.sendMessage({ type: "memoryResetAll" });
     showMemoryStatus("Memory reset.", "success");
-    refreshMemoryIndicator();
   });
 
   // ----- Project (Promote-my-thing) -----

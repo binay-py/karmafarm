@@ -33,7 +33,6 @@ const COMMENT_BODY_CAP = 240;  // per-comment char cap in the study prompt
 export async function studySub(sub) {
   const key = (sub || "").replace(/^r\//, "").toLowerCase();
   if (!key) return { ok: false, error: "no sub key" };
-  console.log("[sub-study] start", key);
 
   const { subProfiles = {} } = await chrome.storage.local.get(SUB_PROFILES_KEY);
   const prior = subProfiles[key] || emptyProfile(key);
@@ -43,7 +42,6 @@ export async function studySub(sub) {
     let listings;
     try {
       listings = await fetchSubredditPosts(key, { sort: "hot", limit: POSTS_TO_STUDY });
-      console.log("[sub-study] fetched", listings?.length || 0, "post listings for r/" + key);
     } catch (e) {
       console.warn("[sub-study] fetchSubredditPosts failed:", e?.message || e);
       return { ok: false, error: "Reddit fetch failed: " + (e?.message || e), profile: prior };
@@ -67,7 +65,6 @@ export async function studySub(sub) {
         console.warn("[sub-study] post fetch failed:", listing.postId, e?.message);
       }
     }
-    console.log("[sub-study] studied", studied.length, "posts (of", listings.length, ")");
 
     if (studied.length === 0) {
       return { ok: false, error: "All post fetches failed for r/" + key, profile: prior };
@@ -80,7 +77,6 @@ export async function studySub(sub) {
       (s.post.selftext && s.post.selftext.trim().length > 20) ||
       (s.samples && s.samples.length > 0)
     );
-    console.log("[sub-study] meaningful posts (with body or comments):", meaningful.length);
 
     // Bail honestly when the sub is too thin to teach anything. Better
     // to say "this sub doesn't have enough signal" than to ship a
@@ -98,7 +94,6 @@ export async function studySub(sub) {
     let raw;
     try {
       raw = await llmCall(prompt, { task: "distill" });
-      console.log("[sub-study] llmCall succeeded,", String(raw).length, "chars");
     } catch (e) {
       console.warn("[sub-study] llmCall failed:", e?.message);
       return { ok: false, error: "LLM call failed: " + (e?.message || e), profile: prior };
@@ -119,7 +114,6 @@ export async function studySub(sub) {
     const profiles = after[SUB_PROFILES_KEY] || {};
     profiles[key] = merged;
     await chrome.storage.local.set({ [SUB_PROFILES_KEY]: profiles });
-    console.log("[sub-study] saved profile for r/" + key + ", studiedPostCount=" + merged.studiedPostCount);
     return { ok: true, profile: merged };
   } catch (e) {
     console.warn("[sub-study] crashed:", e);

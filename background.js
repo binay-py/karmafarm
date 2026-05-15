@@ -212,7 +212,6 @@ const handlePersonasQuickGenerateWithLifecycle = withLifecycle(handlePersonasQui
 // state lives on the server. No local caching — every popup open
 // hits /api/extension/validate live (zero-cache by design).
 const handleAuthCheck     = () => wmAuth.checkAuth();
-const handleAuthRevalidate = () => wmAuth.checkAuth();
 function handleOpenLogin()    { wmAuth.openLoginPage();    return { ok: true }; }
 function handleOpenCheckout() { wmAuth.openCheckoutPage(); return { ok: true }; }
 
@@ -224,7 +223,6 @@ chrome.runtime.onInstalled?.addListener(() => {
 
 const MESSAGE_HANDLERS = {
   AUTH_CHECK: handleAuthCheck,
-  AUTH_REVALIDATE: handleAuthRevalidate,
   OPEN_LOGIN: handleOpenLogin,
   OPEN_CHECKOUT: handleOpenCheckout,
   generate: handleGenerateWithLifecycle,

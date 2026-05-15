@@ -3490,11 +3490,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("persona-quirks").value = "";
 
     showToast("Persona saved!");
-    loadPersonas();
+    refreshPersonaList();
     populatePersonaSelect();
   });
 
-  async function loadPersonas() {
+  // Local UI-refresh helper. Used to be called loadPersonas() but that
+  // collided with the import from persona-store.js — function declarations
+  // hoist, so every `loadPersonas()` call inside this DOMContentLoaded
+  // scope was hitting the local one and recursing infinitely. Rename.
+  async function refreshPersonaList() {
     // Refresh the inline chip row too — it shares the same personas store.
     renderPersonaChips();
     const personas = await loadPersonas();
@@ -3526,10 +3530,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       delBtn.className = "act-btn";
       delBtn.textContent = "Delete";
       delBtn.addEventListener("click", async () => {
-        const current = await loadPersonas();
-        await chrome.storage.local.set({ personas: current.filter((x) => x.id !== p.id) });
+        await removePersona(p.id);
         showToast("Deleted.");
-        loadPersonas();
+        refreshPersonaList();
         populatePersonaSelect();
       });
 
@@ -4076,7 +4079,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       refreshAiSection(),
       loadMemorySettings(),
       loadProjectSettings(),
-      loadPersonas(),
+      refreshPersonaList(),
     ]);
   }
 

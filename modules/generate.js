@@ -123,12 +123,11 @@ const PITCH_STYLE_SHAPES = {
     "Ask a genuine question about the OP's situation. Mention the project as the reason you're asking, not as a pitch.",
 };
 
-function intentLine(intent, anchor, project, promoStyle) {
+function intentLine(intent, project, promoStyle) {
   if (intent === "promote") {
-    const a = String(anchor || "").trim();
-    if (!a) return "INTENT: react authentically. No agenda, just a Reddit comment.";
     const styleShape = PITCH_STYLE_SHAPES[promoStyle] || PITCH_STYLE_SHAPES.subtle;
-    return `INTENT: promote. Anchor: "${a}". ${styleShape} The comment must still read as a real reply.`;
+    const projectName = project?.name ? `"${project.name}"` : "the PROJECT below";
+    return `INTENT: promote. Mention ${projectName} naturally in the reply. ${styleShape} The comment must still read as a real reply, not a copy-paste pitch.`;
   }
   if (intent === "ask") {
     return "INTENT: ask a real question that pushes the discussion forward.";
@@ -153,24 +152,20 @@ function formatProjectBlock(project) {
  * @param {string}   opts.target           - the formatted target block (post body + optional parent chain, OR user's topic for post-side modes)
  * @param {Array}    opts.samples          - persona samples: string[] or {text,score}[]
  * @param {string}   opts.intent           - 'react' | 'ask' | 'promote'
- * @param {string}   [opts.intentAnchor]   - ≤8-word connection (promote mode only)
  * @param {string}   [opts.userIntent]     - free-form user nudge ("make it shorter")
  * @param {string}   [opts.availableFlairs] - for fullpost mode only
  * @param {string}   [opts.subRules]       - sub rules summary (fullpost / promote mode)
+ * @param {object}   [opts.project]        - { name, pitch, url } — surfaced only when intent === 'promote'
+ * @param {string}   [opts.promoStyle]     - pitch style: 'subtle' | 'story' | 'direct' | 'question'
  */
 export function buildPrompt({
   mode,
   target,
   samples,
   intent,
-  intentAnchor,
   userIntent,
   availableFlairs,
   subRules,
-  // Promote-mode extras — surfaced ONLY when intent === 'promote'. Phase 1
-  // (relevance gate) decides whether intent is promote; if it's not, these
-  // never reach the LLM, so the model has no surface to confabulate a fake
-  // mention on.
   project,
   promoStyle,
 }) {
@@ -182,11 +177,11 @@ export function buildPrompt({
     formatSamples(samples),
   ];
 
-  if (intent === "promote" && intentAnchor && project?.pitch) {
+  if (intent === "promote" && project?.pitch) {
     sections.push("", formatProjectBlock(project));
   }
 
-  sections.push("", intentLine(intent, intentAnchor, project, promoStyle));
+  sections.push("", intentLine(intent, project, promoStyle));
 
   if (userIntent && String(userIntent).trim()) {
     sections.push("", `USER NOTE: ${String(userIntent).trim()}`);
@@ -205,58 +200,6 @@ export function buildPrompt({
   return sections.join("\n");
 }
 
-/**
- * Cheap one-call relevance gate for promote mode.
- *
- * Sends a tight prompt asking the LLM: "is there an honest connection
- * between this post and this project? yes or no, and if yes, the
- * connection in ≤8 words."
- *
- * Returns:
- *   { ok: true, relevant: boolean, anchor: string }   on success
- *   { ok: false, error: string }                      on failure
- *
- * On uncertainty the gate fails CLOSED — relevant=false. The downstream
- * builder then falls back to INTENT: react with the project entirely
- * absent from the second prompt, so the model has no surface to
- * confabulate a fake connection on.
- */
-export async function checkPromoteRelevance({ target, projectPitch }) {
-  const t = String(target || "").trim();
-  const p = String(projectPitch || "").trim();
-  if (!t || !p) return { ok: true, relevant: false, anchor: "" };
-
-  const prompt = [
-    "Is there an HONEST, SPECIFIC connection between the Reddit post below and the project below?",
-    'A connection is "honest" only if a real Redditor would naturally bring up the project in a reply. Vague topical overlap ("both are about apps") does NOT count.',
-    "",
-    "REDDIT POST:",
-    t.slice(0, 2000),
-    "",
-    "PROJECT:",
-    p.slice(0, 400),
-    "",
-    'Answer in exactly this shape:',
-    '  yes — <connection in 8 words or fewer>',
-    '  OR',
-    '  no',
-    "Nothing else.",
-  ].join("\n");
-
-  let raw;
-  try {
-    raw = await llmCall(prompt);
-  } catch (e) {
-    return { ok: false, error: "Relevance check failed: " + (e?.message || e) };
-  }
-
-  const line = String(raw || "").trim().split("\n")[0].trim().toLowerCase();
-  if (line.startsWith("yes")) {
-    const anchor = line.replace(/^yes[\s\-—:]*/, "").trim().slice(0, 80);
-    return { ok: true, relevant: anchor.length > 0, anchor };
-  }
-  return { ok: true, relevant: false, anchor: "" };
-}
 
 // ============================================================
 // Result parser — splits LLM output into an array per mode
@@ -305,10 +248,6 @@ export async function handleGenerate({
   // Optional intent override from the UI: 'react' (default) | 'ask' | 'promote'.
   // Legacy callers still send `flavor: 'promote'` — treated as intent='promote'.
   intent, flavor,
-  // Promote anchor: ≤8-word connection from the relevance-gate phase. If a
-  // caller passes intent='promote' without an anchor, the builder degrades
-  // to INTENT: react — so the model has no surface to confabulate on.
-  intentAnchor,
   // Optional free-form user refinement ("make it shorter").
   userIntent,
   // Promote project context — projectId resolves to a project record; the
@@ -355,9 +294,8 @@ export async function handleGenerate({
           ? "promote"
           : "react";
 
-    // Load project for promote intent (the project is needed to compute the
-    // relevance anchor in phase 1 of the promote flow; here we just load it
-    // so a later caller can pass projectPitch into checkPromoteRelevance).
+    // Load project for promote intent. The pitch + URL get rendered into
+    // the prompt so the model has concrete content to mention naturally.
     let project = null;
     if (resolvedIntent === "promote") {
       const { projects = {}, activeProjectId = "" } = await chrome.storage.local.get([
@@ -431,69 +369,33 @@ export async function handleGenerate({
       }
     }
 
-    // ===== Promote two-phase: cheap relevance gate first =====
-    //
-    // Phase 1 asks "is there an honest connection between this target and
-    // this project?" The model answers yes + ≤8 words, or no.
-    //
-    // If yes: phase 2 fires with INTENT: promote + the 8-word anchor.
-    // If no:  the project is DROPPED entirely from the prompt and we
-    //         generate a normal react. Means the model has no surface to
-    //         confabulate a fake connection on — the connection field
-    //         doesn't exist in the prompt it sees.
-    //
-    // The caller can also pre-compute the anchor (e.g. a manual override)
-    // and pass it via intentAnchor; in that case we skip phase 1.
-    let finalIntent = resolvedIntent;
-    let finalAnchor = intentAnchor;
-    let promoteDropped = false;
-    if (resolvedIntent === "promote" && !finalAnchor && project?.pitch) {
-      try {
-        const gate = await checkPromoteRelevance({
-          target,
-          projectPitch: project.pitch,
-        });
-        if (gate.ok && gate.relevant && gate.anchor) {
-          finalAnchor = gate.anchor;
-        } else {
-          // No honest connection found — drop the project entirely from
-          // the second-phase prompt. User sees this in the response and
-          // can pick a different post to promote on.
-          finalIntent = "react";
-          promoteDropped = true;
-        }
-      } catch (_) {
-        // Relevance check failed (network / quota / parse). Fail closed:
-        // drop the project rather than promote on uncertain ground.
-        finalIntent = "react";
-        promoteDropped = true;
-      }
-    }
-
     // ===== Build the prompt =====
+    //
+    // No relevance gate. If the user opted into promote, they meant it —
+    // the system doesn't second-guess their choice. The PROJECT block
+    // (pitch + URL) + pitch-style shape is in the prompt; the model uses
+    // them to write a natural mention. The user is the final filter on
+    // whether the resulting draft is fit to post.
+    //
     // No sub-memory injection, no anti-AI rules block, no URL safety net
-    // post-process. The samples carry the sub voice; the model returns what
-    // it returns; the user decides whether to ship it.
+    // post-process. The samples carry the sub voice; the model returns
+    // what it returns; the user decides whether to ship it.
     const prompt = buildPrompt({
       mode,
       target,
       samples: persona.samples,
-      intent: finalIntent,
-      intentAnchor: finalAnchor,
+      intent: resolvedIntent,
       userIntent,
       availableFlairs,
       subRules,
-      // Only pass project + promoStyle when intent actually resolved to
-      // promote. If the relevance gate dropped to react, project stays out
-      // of the prompt entirely so the model can't confabulate a mention.
-      project: finalIntent === "promote" ? project : null,
-      promoStyle: finalIntent === "promote" ? promoStyle : undefined,
+      project: resolvedIntent === "promote" ? project : null,
+      promoStyle: resolvedIntent === "promote" ? promoStyle : undefined,
     });
 
     const raw = await llmCall(prompt);
     const results = parseResults(raw, mode);
 
-    return { results, promoteDropped, intentAnchor: finalAnchor || null };
+    return { results };
   } catch (err) {
     return { error: err.message || "Something went wrong." };
   }

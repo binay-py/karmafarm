@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Karma Farming Helper",
+  "name": "Karma Farm: Reddit Copilot",
   "version": "2.0.0",
-  "description": "Generate engaging Reddit titles, posts, and comments using AI (Groq, OpenAI, Together, Ollama, and more).",
-  "permissions": ["storage", "activeTab", "scripting", "alarms", "notifications"],
+  "description": "Reddit copilot for founders & solo devs. Build karma, tone-matched comments, surface your brand. Use your AI key. Webmatrices Pro.",
+  "homepage_url": "https://webmatrices.com/karmafarm",
+  "permissions": ["storage", "activeTab", "scripting", "notifications"],
   "host_permissions": [
-    "https://*/*",
     "https://www.reddit.com/*",
     "https://old.reddit.com/*",
     "https://api.groq.com/*",

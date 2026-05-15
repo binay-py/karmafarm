@@ -183,6 +183,7 @@
       <button id="post-ideas-btn" class="link-btn" type="button">💡 Get post ideas</button>
       <button id="post-ideas-refresh-btn" class="link-btn-icon" type="button" title="Re-fetch ideas" aria-label="Refresh ideas" style="display:none;">↻</button>
       <button id="post-ideas-collapse-btn" class="link-btn-icon" type="button" title="Hide ideas" aria-label="Toggle ideas" style="display:none;">▾</button>
+      <button id="post-ideas-clear-btn" class="link-btn-icon" type="button" title="Clear ideas — drops the 15-min cache so next click re-fetches" aria-label="Clear ideas" style="display:none;">✕</button>
     </div>
     <div id="post-ideas-list" class="post-ideas-list" style="display:none;"></div>
 
@@ -195,6 +196,11 @@
       <button id="generate-btn" class="composer-btn">Generate</button>
     </div>
 
+    <!-- Error — sits directly under the composer so a validation message
+         (e.g. "Pick a stance.") lands next to the button that triggered
+         it, not far below the generated draft the user is reading. -->
+    <div id="error" class="error-msg" style="display:none;"></div>
+
     <!-- Loading -->
     <div id="loading" class="loading" style="display:none;">
       <div class="spinner"></div>
@@ -203,11 +209,11 @@
 
     <!-- Results -->
     <div id="results" class="results" style="display:none;">
+      <div class="results-actions">
+        <button id="clear-results-btn" class="link-btn" type="button" title="Clear the drafts on screen — does not call the AI">Clear drafts</button>
+      </div>
       <div id="results-list"></div>
     </div>
-
-    <!-- Error -->
-    <div id="error" class="error-msg" style="display:none;"></div>
   </section>
 
   <!-- ============ History Tab (History + Templates) ============ -->

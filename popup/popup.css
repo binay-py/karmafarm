@@ -828,6 +828,12 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 .link-btn:hover { opacity: 0.7; }
 .link-btn.show-more { width: 100%; text-align: center; padding: 6px; margin-top: 4px; }
 
+.results-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 6px;
+}
+
 .hint {
   font-size: 10px;
   color: var(--accent);

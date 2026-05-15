@@ -36,6 +36,7 @@ import {
 
 import { studySub } from "./modules/sub-study.js";
 import { installSubTracker } from "./modules/sub-tracker.js";
+import { loadPersonas, savePersonas } from "./modules/persona-store.js";
 import {
   withLifecycle,
   LAST_GEN_KEY, LAST_IDEAS_KEY, LAST_STUDY_KEY, LAST_PERSONAS_KEY,
@@ -171,28 +172,24 @@ async function handlePersonasQuickGenerate(msg) {
   const sub = String(msg?.currentSub || "").replace(/^r\//, "").toLowerCase();
   if (!sub) return { ok: false, error: "No subreddit." };
 
-  const res = await handlePersonasSuggestFromMemory({
-    currentSub: sub,
-    currentPost: msg?.currentPost || null,
-  });
+  const res = await handlePersonasSuggestFromMemory({ currentSub: sub });
   if (!res?.ok || !Array.isArray(res.personas) || res.personas.length === 0) {
     return { ok: false, error: res?.error || "Suggester returned no personas." };
   }
 
-  const { personas: existing = [] } = await chrome.storage.local.get("personas");
+  // New-shape persona — name + sub + verbatim samples. The legacy fields
+  // (description / age / interests / quirks / voice / styles) are gone
+  // because the prompt builder no longer consumes them and the suggester
+  // no longer produces them.
+  const existing = await loadPersonas();
   const minted = res.personas.map((p) => ({
     id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
     name: p.name,
-    description: p.description,
-    age: p.age,
-    interests: p.interests,
-    quirks: p.quirks,
-    voice: p.voice || "",
     sub: p.sub || sub,
-    tier: p.tier || "",
-    styles: Array.isArray(p.styles) ? p.styles : [],
+    samples: Array.isArray(p.samples) ? p.samples : [],
+    createdAt: Date.now(),
   }));
-  await chrome.storage.local.set({ personas: [...existing, ...minted] });
+  await savePersonas([...existing, ...minted]);
 
   return { ok: true, personas: minted, sub };
 }

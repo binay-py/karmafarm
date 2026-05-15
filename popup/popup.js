@@ -15,6 +15,13 @@ import {
   LAST_GEN_KEY, LAST_IDEAS_KEY, LAST_PERSONAS_KEY, LAST_STUDY_KEY,
 } from "../modules/op-lifecycle.js";
 
+import {
+  loadPersonas,
+  consumeMigrationNotice,
+  addPersona,
+  removePersona,
+} from "../modules/persona-store.js";
+
 document.addEventListener("DOMContentLoaded", async () => {
   // ===== Webmatrices Pro gate =====
   //
@@ -69,6 +76,24 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   // Authenticated + paid → show the real UI.
   if (wmMainView) wmMainView.hidden = false;
+
+  // One-time notice: if legacy personas were wiped on first load after the
+  // samples-only redesign, surface a toast so the user knows their old
+  // saved personas are gone and they need to re-run Suggest to rebuild.
+  try {
+    if (await consumeMigrationNotice()) {
+      // showToast is defined below in this same scope; use setTimeout so
+      // the toast fires after the rest of the popup finishes initializing.
+      setTimeout(() => {
+        if (typeof showToast === "function") {
+          showToast(
+            "Personas have been upgraded to a simpler shape. Open a Reddit sub and run Suggest to regenerate.",
+            5000
+          );
+        }
+      }, 250);
+    }
+  } catch (_) { /* notice is cosmetic; storage errors are silent */ }
 
   // ===== Reusable custom dropdown =====
   // Wraps a native <select> with a UI-matched trigger + menu. The native
@@ -345,6 +370,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const loadingEl = document.getElementById("loading");
   const resultsEl = document.getElementById("results");
   const resultsList = document.getElementById("results-list");
+  const clearResultsBtn = document.getElementById("clear-results-btn");
   const errorEl = document.getElementById("error");
   const darkToggle = document.getElementById("dark-mode-toggle");
   const iconSun = darkToggle?.querySelector(".icon-sun");
@@ -677,8 +703,18 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (resultsEl) resultsEl.style.display = "none";
     // No prior results → textarea reverts to the fresh-gen placeholder.
     if (typeof updateUserIntentPlaceholder === "function") updateUserIntentPlaceholder();
+    // Generate button flips back to "Generate" since there's nothing to refine.
+    if (generateBtn) generateBtn.textContent = "Generate";
+    // Reset the clear-button label so the next render starts neutral.
+    if (clearResultsBtn) clearResultsBtn.textContent = "Clear drafts";
     clearSnapshot().catch(() => {});
   }
+
+  // User-triggered clear: wipes the drafts on screen without calling the AI.
+  // Cheaper than Regenerate when the user just wants to start fresh.
+  clearResultsBtn?.addEventListener("click", () => {
+    clearResultsAndSnapshot();
+  });
 
   /**
    * Write a pending-paste record that background.js reads when the Reddit
@@ -1841,7 +1877,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   async function pickPersonaForSub(sub) {
     if (!sub) return null;
     const key = String(sub).replace(/^r\//, "").toLowerCase();
-    const { personas = [] } = await chrome.storage.local.get("personas");
+    const personas = await loadPersonas();
     const matches = personas.filter((p) => String(p.sub || "").toLowerCase() === key);
     if (matches.length === 0) return null;
     matches.sort((a, b) => (b.id > a.id ? 1 : -1));
@@ -1886,7 +1922,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function renderPersonaChips() {
     if (!personaSelectEl) return;
-    const { personas = [] } = await chrome.storage.local.get("personas");
+    const personas = await loadPersonas();
 
     const currentSub = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
 
@@ -1975,11 +2011,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     refreshSelect(personaSelectEl);
 
-    // Description line under the dropdown.
+    // Persona = samples now. The "description" field that used to live here
+    // was the failure surface (it bled fake backstories into prompts), so
+    // we surface a sample-count preview instead. Falls back to legacy
+    // description for any persona that somehow survived migration.
     if (personaDescEl) {
       if (pickedPersonaId) {
         const picked = personas.find((p) => p.id === pickedPersonaId);
-        personaDescEl.textContent = picked?.description || "";
+        if (picked?.samples?.length) {
+          const n = picked.samples.length;
+          const firstSample = String(picked.samples[0] || "").slice(0, 80);
+          personaDescEl.textContent = `${n} sample${n === 1 ? "" : "s"} · "${firstSample}${firstSample.length === 80 ? "…" : ""}"`;
+        } else {
+          personaDescEl.textContent = picked?.description || "";
+        }
       } else {
         personaDescEl.textContent = "";
       }
@@ -2122,21 +2167,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (wrap) wrap.style.display = pickedPersonaId ? "" : "none";
     if (!pickedPersonaId) return;
 
-    chrome.storage.local.get("personas").then(({ personas = [] }) => {
+    loadPersonas().then((personas) => {
       const persona = personas.find((p) => p.id === pickedPersonaId);
       if (!persona) return;
-      // No fallback. A persona without exactly 4 styles is malformed —
-      // either older personas with single-word directives (which the
-      // suggester parser now filters out), or a partial response. Surface
-      // that to the user instead of silently substituting.
-      if (!Array.isArray(persona.styles) || persona.styles.length !== 4) {
-        if (personaStyleDescEl) {
-          const has = Array.isArray(persona.styles) ? persona.styles.length : 0;
-          if (stanceCountBadge) stanceCountBadge.textContent = String(has);
-          personaStyleDescEl.textContent =
-            `"${persona.name}" has ${has} usable stance${has === 1 ? "" : "s"} (need 4). Re-run Suggest. The suggester now generates richer directives.`;
-        }
+      // New-shape personas (samples-only) don't have per-persona stance
+      // directives — voice transfers via imitation of the sample comments,
+      // and the intent (react / ask / promote) is now a global control,
+      // not a per-persona one. Hide the stance picker entirely for these.
+      // The legacy per-persona styles array is no longer produced or
+      // consumed; this branch only ever fires now.
+      if (!Array.isArray(persona.styles) || persona.styles.length === 0) {
+        if (stanceLabelRow) stanceLabelRow.style.display = "none";
         if (wrap) wrap.style.display = "none";
+        if (personaStyleDescEl) personaStyleDescEl.textContent = "";
+        if (stanceCountBadge) stanceCountBadge.textContent = "";
         return;
       }
       _stylesByIndex = persona.styles;
@@ -2304,6 +2348,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const postIdeasBtn = document.getElementById("post-ideas-btn");
   const postIdeasRefreshBtn = document.getElementById("post-ideas-refresh-btn");
   const postIdeasCollapseBtn = document.getElementById("post-ideas-collapse-btn");
+  const postIdeasClearBtn = document.getElementById("post-ideas-clear-btn");
   const postIdeasList = document.getElementById("post-ideas-list");
 
   // Collapse state for the ideas list. Defaults to expanded — the user
@@ -2338,6 +2383,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
       if (postIdeasRefreshBtn) postIdeasRefreshBtn.style.display = "none";
       if (postIdeasCollapseBtn) postIdeasCollapseBtn.style.display = "none";
+      if (postIdeasClearBtn) postIdeasClearBtn.style.display = "none";
       return;
     }
     // Entering subreddit-landing mode — if the backend already cached
@@ -2407,11 +2453,37 @@ document.addEventListener("DOMContentLoaded", async () => {
       postIdeasList.appendChild(card);
     });
     if (postIdeasRefreshBtn) postIdeasRefreshBtn.style.display = "";
+    if (postIdeasClearBtn) postIdeasClearBtn.style.display = "";
     // A fresh render means the user just got results — auto-expand so
     // they see the ideas. Sync visibility + collapse-button state.
     _postIdeasCollapsed = false;
     applyPostIdeasCollapseState();
   }
+
+  // User-triggered clear: nukes the ideas on screen, drops the per-sub
+  // cache so the next "Get post ideas" actually re-fetches instead of
+  // serving the same 5 hooks back. Does not call the AI.
+  postIdeasClearBtn?.addEventListener("click", async () => {
+    if (postIdeasList) {
+      postIdeasList.innerHTML = "";
+      postIdeasList.style.display = "none";
+    }
+    if (postIdeasRefreshBtn) postIdeasRefreshBtn.style.display = "none";
+    if (postIdeasCollapseBtn) postIdeasCollapseBtn.style.display = "none";
+    if (postIdeasClearBtn) postIdeasClearBtn.style.display = "none";
+    // Cache key is lowercased on write (modules/generate.js) and on
+    // autoRender lookup. Match that here or the entry survives the clear
+    // and re-renders on the next popup open.
+    const sub = (subredditInput?.value || "").trim().replace(/^r\//, "").toLowerCase();
+    if (!sub) return;
+    try {
+      const { postIdeasCache = {} } = await chrome.storage.local.get("postIdeasCache");
+      if (postIdeasCache[sub]) {
+        delete postIdeasCache[sub];
+        await chrome.storage.local.set({ postIdeasCache });
+      }
+    } catch (_) { /* storage unavailable; the on-screen clear already happened */ }
+  });
 
   function setPostIdeasFetching(isFetching, label) {
     if (postIdeasBtn) {
@@ -2833,6 +2905,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
+    // Comment-shaped results: clear-button reads "Clear drafts".
+    if (clearResultsBtn) clearResultsBtn.textContent = "Clear drafts";
+
     resultsList.innerHTML = "";
     resultsEl.style.display = "block";
     // Smooth-scroll to the freshly-rendered results so the user doesn't have
@@ -2984,6 +3059,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   function displayFullPostResult(result) {
     resultsList.innerHTML = "";
     resultsEl.style.display = "block";
+    // Long-form post on screen — relabel the clear-button so the user
+    // doesn't have to map "drafts" to "the post I just generated".
+    if (clearResultsBtn) clearResultsBtn.textContent = "Clear post";
     requestAnimationFrame(() => {
       resultsEl.scrollIntoView({ behavior: "smooth", block: "start" });
     });
@@ -3401,7 +3479,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       quirks,
     };
 
-    const { personas = [] } = await chrome.storage.local.get("personas");
+    const personas = await loadPersonas();
     personas.push(persona);
     await chrome.storage.local.set({ personas });
 
@@ -3421,7 +3499,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   async function loadPersonas() {
     // Refresh the inline chip row too — it shares the same personas store.
     renderPersonaChips();
-    const { personas = [] } = await chrome.storage.local.get("personas");
+    const personas = await loadPersonas();
     personaListEl.innerHTML = "";
 
     if (personas.length === 0) {
@@ -3450,7 +3528,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       delBtn.className = "act-btn";
       delBtn.textContent = "Delete";
       delBtn.addEventListener("click", async () => {
-        const { personas: current = [] } = await chrome.storage.local.get("personas");
+        const current = await loadPersonas();
         await chrome.storage.local.set({ personas: current.filter((x) => x.id !== p.id) });
         showToast("Deleted.");
         loadPersonas();
@@ -4611,22 +4689,22 @@ document.addEventListener("DOMContentLoaded", async () => {
     saveBtn.addEventListener("click", async () => {
       saveBtn.disabled = true;
       saveBtn.textContent = "Saved";
-      const persona = {
-        id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
-        name: p.name,
-        description: p.description,
-        age: p.age,
-        interests: p.interests,
-        quirks: p.quirks,
-        voice: p.voice || "",
-        sub: p.sub || "",
-        tier: p.tier || "",
-        styles: Array.isArray(p.styles) && p.styles.length === 4 ? p.styles : [],
-      };
-      const { personas = [] } = await chrome.storage.local.get("personas");
-      personas.push(persona);
-      await chrome.storage.local.set({ personas });
-      loadPersonas();
+      // New-shape persona: name + sub + 3 verbatim samples. The
+      // description / age / interests / quirks / voice / styles fields the
+      // legacy schema carried were the failure surface (fabricated
+      // backstories leaked into the prompt), so they're gone.
+      try {
+        await addPersona({
+          name: p.name,
+          sub: p.sub || "",
+          samples: Array.isArray(p.samples) ? p.samples : [],
+        });
+      } catch (e) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save";
+        showToast(`Couldn't save: ${e?.message || e}`);
+        return;
+      }
       populatePersonaSelect();
       showToast(`Saved "${p.name}"`);
       card.style.opacity = "0.6";
@@ -4641,31 +4719,20 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     card.appendChild(head);
 
-    if (p.description) {
-      const desc = document.createElement("div");
-      desc.className = "persona-suggest-desc";
-      desc.textContent = p.description;
-      card.appendChild(desc);
-    }
-    const metaBits = [];
-    if (p.age) metaBits.push(`<b>Age</b> ${escHtml(p.age)}`);
-    if (p.interests) metaBits.push(`<b>Interests</b> ${escHtml(p.interests)}`);
-    if (p.quirks) metaBits.push(`<b>Quirks</b> ${escHtml(p.quirks)}`);
-    if (metaBits.length) {
-      const meta = document.createElement("div");
-      meta.className = "persona-suggest-meta";
-      meta.innerHTML = metaBits.join(" · ");
-      card.appendChild(meta);
-    }
-
-    // Voice preview — the new register block that drives generation.
-    // Surfacing it lets the user reject a persona whose voice doesn't
-    // match what they want before saving.
-    if (p.voice) {
-      const voice = document.createElement("pre");
-      voice.className = "persona-suggest-voice";
-      voice.textContent = p.voice;
-      card.appendChild(voice);
+    // Sample comments ARE the persona now — surface them so the user can
+    // judge the voice before saving. No more description / age / quirks /
+    // voice-block fields; those were the failure surface that bled fake
+    // backstories into prompts.
+    if (Array.isArray(p.samples) && p.samples.length) {
+      const samplesEl = document.createElement("div");
+      samplesEl.className = "persona-suggest-samples";
+      p.samples.forEach((s) => {
+        const line = document.createElement("blockquote");
+        line.className = "persona-suggest-sample";
+        line.textContent = String(s || "");
+        samplesEl.appendChild(line);
+      });
+      card.appendChild(samplesEl);
     }
     return card;
   }

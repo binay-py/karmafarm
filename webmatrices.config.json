@@ -1,9 +1,9 @@
 {
   "toolSlug": "karmafarm",
   "toolPath": "/karmafarm",
-  "displayName": "KarmaFarm",
+  "displayName": "Karma Farm: Reddit Copilot",
   "priceCents": 999,
   "priceLabel": "$9.99",
-  "freeTierLabel": "Paid only — no free trial",
+  "freeTierLabel": "Paid only, no free trial",
   "coreVersion": "1"
 }

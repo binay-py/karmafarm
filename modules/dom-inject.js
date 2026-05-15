@@ -103,9 +103,13 @@ export function injectFullPost(title, body, flair) {
     range.selectNodeContents(el);
     sel.removeAllRanges();
     sel.addRange(range);
-    // Try paste FIRST so Lexical's paste handler turns \n\n into real
-    // paragraph nodes. execCommand("insertText") inserts a single block
-    // and collapses newlines, so a body + URL pair lands as one line.
+    // Paste FIRST so Lexical turns \n\n into real <p> nodes. Subtlety:
+    // dispatchEvent returns FALSE when a listener called preventDefault,
+    // which is exactly what Lexical does after it consumes the paste.
+    // We invert the check — !ok means the handler took ownership and
+    // inserted the content; falling through to execCommand on that
+    // branch would double-insert.
+    let pasteConsumed = false;
     try {
       const dt = new DataTransfer();
       dt.setData("text/plain", text);
@@ -121,8 +125,9 @@ export function injectFullPost(title, body, flair) {
           clipboardData: dt,
         })
       );
-      if (ok && el.textContent && el.textContent.trim().length > 0) return true;
+      pasteConsumed = !ok;
     } catch (_) { /* fall through */ }
+    if (pasteConsumed) return true;
     if (document.execCommand("insertText", false, text)) return true;
     if (!el.textContent || el.textContent.trim().length === 0) el.textContent = text;
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -395,18 +400,20 @@ export function injectPostComment(text) {
       document.execCommand && document.execCommand("delete", false);
     } catch (_) {}
 
-    // Reddit's composer is Lexical-based. execCommand("insertText") inserts
-    // a single block of text — newlines collapse to spaces. To preserve
-    // paragraph breaks (body \n\n URL), dispatch a synthetic paste event
-    // instead — Lexical's paste handler splits on \n and produces real
-    // paragraph nodes. We also include a text/html representation with
-    // <p> tags as a fallback for editors that prefer HTML clipboard data.
+    // Reddit's composer is Lexical-based. Try a synthetic paste FIRST so
+    // Lexical's paste handler reads the text/html clipboard payload and
+    // creates real paragraph nodes from \n\n.
+    //
+    // Subtlety: dispatchEvent returns FALSE when a listener called
+    // preventDefault — and Lexical's handler always does after it consumes
+    // the paste. That's success, not failure. We invert the check:
+    //   ok = false → Lexical consumed the paste → done
+    //   ok = true  → no listener took it (synthetic events have no
+    //                default paste behavior) → fall through to execCommand
+    let pasteConsumed = false;
     try {
       const dt = new DataTransfer();
       dt.setData("text/plain", value);
-      // Build a minimal HTML version so an HTML-preferring editor still
-      // sees paragraph structure. Split on blank lines for paragraphs;
-      // single newlines within a paragraph become <br>.
       const htmlParas = String(value)
         .split(/\n{2,}/)
         .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
@@ -419,12 +426,17 @@ export function injectPostComment(text) {
           clipboardData: dt,
         })
       );
-      if (ok) return true;
+      // !ok means preventDefault was called → the listener took ownership
+      // of the paste and inserted the content. Returning true here prevents
+      // the execCommand fallback from inserting a duplicate copy.
+      pasteConsumed = !ok;
     } catch (_) { /* fall through to execCommand fallback */ }
 
+    if (pasteConsumed) return true;
+
     // Last-resort fallback. Newlines may collapse here, but at least the
-    // text gets in. Only reached when the synthetic paste event was
-    // cancelled or threw.
+    // text gets in. Only reached when the synthetic paste event had no
+    // listener or the listener didn't preventDefault.
     if (document.execCommand && document.execCommand("insertText", false, value)) return true;
     return false;
   }
@@ -647,8 +659,10 @@ export function injectReply(commentIdx, replyText, commentText, commentAuthor) {
     range.selectNodeContents(el);
     sel.removeAllRanges();
     sel.addRange(range);
-    // Try paste FIRST so Lexical's paste handler turns \n\n into real
-    // paragraph nodes. execCommand("insertText") collapses newlines.
+    // Paste FIRST so Lexical turns \n\n into real <p> nodes. !ok means
+    // a listener called preventDefault and consumed the paste; falling
+    // through to execCommand would double-insert.
+    let pasteConsumed = false;
     try {
       const dt = new DataTransfer();
       dt.setData("text/plain", text);
@@ -664,8 +678,9 @@ export function injectReply(commentIdx, replyText, commentText, commentAuthor) {
           clipboardData: dt,
         })
       );
-      if (ok && el.textContent && el.textContent.trim().length > 0) return true;
+      pasteConsumed = !ok;
     } catch (_) { /* fall through */ }
+    if (pasteConsumed) return true;
     if (document.execCommand("insertText", false, text)) return true;
     if (!el.textContent || el.textContent.trim().length === 0) el.textContent = text;
     el.dispatchEvent(new Event("input", { bubbles: true }));

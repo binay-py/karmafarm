@@ -4,11 +4,11 @@
   "description": "KarmaFarm — AI-powered Reddit reply + post composer (Webmatrices).",
   "private": true,
   "scripts": {
-    "dev": "node build.js --dev",
-    "dev:dir": "node build.js --dev --no-zip",
-    "prod": "node build.js --prod",
-    "prod:dir": "node build.js --prod --no-zip",
-    "store": "node build.js --prod --strip-key"
+    "build:dev": "node build.js --dev",
+    "build:dev:dir": "node build.js --dev --no-zip",
+    "build:prod": "node build.js --prod",
+    "build:prod:dir": "node build.js --prod --no-zip",
+    "build:store": "node build.js --prod --strip-key"
   },
   "devDependencies": {
     "archiver": "^7.0.1"

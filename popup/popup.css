@@ -1652,6 +1652,27 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   color: var(--text2);
   border: 1px solid var(--border);
 }
+.persona-suggest-samples {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.persona-suggest-sample {
+  margin: 0;
+  padding: 6px 8px 6px 10px;
+  background: var(--surface);
+  border-left: 2px solid var(--accent);
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.persona-suggest-sample::before {
+  content: "";
+}
 .persona-suggest-fit {
   font-size: 10px;
   color: var(--text2);

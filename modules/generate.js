@@ -104,6 +104,7 @@ export const ANTI_AI_RULES = [
   "- essay connectives: Moreover, Furthermore, Additionally, In conclusion, In summary",
   "- hedging: \"It's worth noting\", \"I'd argue\", \"In my humble opinion\", \"It goes without saying\", \"At the end of the day\", \"Needless to say\"",
   "- clichés: \"Let that sink in\", \"Read that again\", \"Fair point\", \"Great question!\", \"Absolutely!\", \"I'd be happy to\", \"I'll say it louder\", \"Let me get this straight\"",
+  "- starting any reply with \"Honestly,\" or \"Honestly\". It's the strongest AI-comment tell on Reddit in 2026. \"honestly\" mid-sentence is fine; never the first word.",
   "- announced emotion (\"this made me close my laptop\"). Show via specific detail instead",
   "- source laundering (\"someone said\", \"one person pointed out\", \"the comments are heated\")",
   "- round numbers ($50, 1000). Use awkward-specific ones ($47.23, 1247)",
@@ -314,16 +315,18 @@ export function buildPrompt(subreddit, topic, mode, tone, persona, reaction, vir
 
   let personaBlock = "";
   if (persona) {
+    // Persona is a WRITING STYLE, not an identity. We only emit voice-mechanics
+    // fields (quirks). Name, age, description, and interests stay user-facing
+    // (dropdown tooltip) but never reach the LLM — those fields are how the
+    // "I built a breast health tracker after losing my mom to cancer" output
+    // got generated: the persona description leaked into the prompt and the
+    // model dutifully stayed in character.
     personaBlock = [
       "",
       "",
-      "CHARACTER/PERSONA — You are playing this character:",
-      `Name: ${persona.name}`,
-      persona.age ? `Age: ${persona.age}` : "",
-      persona.description ? `Description: ${persona.description}` : "",
-      persona.interests ? `Interests: ${persona.interests}` : "",
-      persona.quirks ? `Quirks/Style: ${persona.quirks}` : "",
-      "Stay in character for everything you write. Use this persona's voice and perspective.",
+      "WRITING STYLE:",
+      persona.quirks ? `Mechanics: ${persona.quirks}` : "",
+      "Match the voice block below — sentence shape, slang, casing. Do NOT adopt any identity, profession, or personal history; you are not a character, you are a writing style.",
     ]
       .filter((l) => l !== "")
       .join("\n");
@@ -992,6 +995,32 @@ function descriptionLeaksCorporateDiction(desc) {
   return CORPORATE_DICTION.some((w) => s.includes(w));
 }
 
+// Identity / backstory bleed — patterns that show the suggester has written
+// a CHARACTER instead of a writing style. The downstream prompt fuses the
+// persona with a real product pitch, and any of these phrasings have been
+// observed leaking straight into the user's generated comment (the "lost mom
+// to cancer + here's my Reddit downloader" failure mode).
+const IDENTITY_LEAK_PATTERNS = [
+  /\bafter (?:losing|surviving|recovering|quitting|leaving)\b/i,
+  /\b(?:lost|losing) (?:my |their |her |his )?(?:mom|mum|mother|dad|father|brother|sister|wife|husband|partner|son|daughter|kid|child)\b/i,
+  /\b(?:diagnosed with|cancer survivor|passed away|widow(?:er)?)\b/i,
+  /\b(?:former|ex-) ?(?:engineer|founder|ceo|cto|teacher|nurse|doctor|lawyer|trader|vet(?:eran)?)\b/i,
+  /\b(?:burned out|burnt out|recovering addict|in recovery)\b/i,
+  /\b(?:single mom|single dad|single parent|stay-at-home)\b/i,
+];
+function descriptionLeaksIdentity(text) {
+  const s = String(text || "");
+  return IDENTITY_LEAK_PATTERNS.some((re) => re.test(s));
+}
+
+// "Honestly," is the most-flagged AI-comment opener on Reddit in 2026.
+// The suggester occasionally puts it in the openers list of the voice block
+// or the first words of a directive — both leak into output. Reject any
+// persona where the voice or directives lead with this word.
+function leadsWithHonestly(text) {
+  return /^\s*honestly[,\s]/i.test(String(text || ""));
+}
+
 /** Pick the best, worst, and middle post from a sub via Reddit's top/week
  *  endpoint. Best = top[0]. Worst = bottom of the top-N pull (lowest-scoring
  *  item that still made it onto top/week — "this didn't land but isn't
@@ -1110,14 +1139,21 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     `=== END SAMPLES ===`,
     ``,
     `>>> VOICE PHILOSOPHY (NON-NEGOTIABLE) <<<`,
-    `Reddit is humans typing fast on phones. The persona you describe drives an LLM that will later generate replies, so the persona itself must read the same way the persona would write.`,
+    `A persona is a WRITING STYLE, not a character or an identity. It captures how a real Redditor types — sentence shape, slang, casing, opener habits — and nothing else. It must NEVER contain a personal history, profession, family, illness, loss, or any biographical claim. The downstream LLM will fuse this persona with a real product pitch, and any biographical detail will leak straight into the user's comment ("I built X after losing my mom to cancer"). Treat that scenario as the failure to prevent.`,
     ``,
-    `Descriptions and quirks: CASUAL register.`,
-    `- Sound like a redditor describing another redditor in DMs.`,
-    `- Contractions intact. Lowercase ok. Fragments ok.`,
-    `- Quirks = VOICE MECHANICS the LLM can imitate at the keystroke level, NOT personality adjectives:`,
+    `Description field — STYLE ONLY:`,
+    `   GOOD description: "lowercase fragments, dry humor, snaps short", "tight paragraphs, drops periods, opens with a question"`,
+    `   BAD  description: "built a breast health tracker after losing their mom", "former engineer turned founder", "veteran indie hacker who's seen it all"`,
+    ``,
+    `Interests field — TOPIC VOCABULARY ONLY (the words this voice reaches for):`,
+    `   GOOD interests: "react quirks, side-project shipping, postgres gotchas, design crits"`,
+    `   BAD  interests: "healthtech, social impact, startups" (these are causes / identities, not vocabulary)`,
+    ``,
+    `Quirks — VOICE MECHANICS the LLM can imitate at the keystroke level, NOT personality adjectives:`,
     `    GOOD: "drops periods", "lowercase starts", "uses 'tbh' a lot", "writes in fragments", "double dashes never em dashes"`,
     `    BAD:  "charismatic", "warm", "passionate", "engaging" (vibes, not mechanics)`,
+    ``,
+    `OPENER bans (apply to ALL personas): never include "Honestly," as an opener in the description, quirks, voice, or directive fields. "Honestly," is the strongest AI-comment tell on Reddit in 2026. The word "honestly" mid-sentence is fine; never as the first word.`,
     ``,
     `BANNED diction (LinkedIn, not Reddit) — never in description, voice, quirks, or directives:`,
     `  charismatic, passionate, dynamic, innovative, visionary, savvy, seasoned, thought leader,`,
@@ -1139,9 +1175,9 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     `Output a JSON array of EXACTLY 3 personas. Schema:`,
     `{`,
     `  "name": string,        // MAX 15 chars, 1-2 words, no leading "The"`,
-    `  "description": string, // ONE casual sentence, Reddit-register, no corporate diction`,
-    `  "age": string,         // "27" or "early 30s"`,
-    `  "interests": string,   // 3-5 comma-separated`,
+    `  "description": string, // ONE casual sentence describing the WRITING STYLE — NEVER a personal history, profession, family, illness, loss, life event, or any identity claim. Persona is a writing style, not a character.`,
+    `  "age": string,         // "27" or "early 30s" — STYLE ANCHOR only (drives slang choice). Persona is not "a 27-year-old"; the age tunes the voice.`,
+    `  "interests": string,   // 3-5 comma-separated — TOPICAL VOCABULARY ONLY (e.g. "indie dev tools, ux nitpicks, postgres trivia"). NEVER autobiographical ("healthtech because mom had cancer").`,
     `  "quirks": string,      // 1-3 VOICE MECHANICS (see above)`,
     `  "voice": string,       // MULTI-LINE bullet block as specified above. REQUIRED.`,
     `  "sub": "${sub}",       // ALWAYS this exact value`,
@@ -1186,6 +1222,17 @@ export async function handlePersonasSuggestFromMemory({ currentPost, currentSub 
     // suppress.
     .filter((p) => !descriptionLeaksCorporateDiction(p.description))
     .filter((p) => !descriptionLeaksCorporateDiction(p.voice))
+    // Hard-reject backstory / identity claims — these are the personas
+    // that produce "I built X after losing my mom to cancer" output when
+    // fused with a product pitch downstream.
+    .filter((p) => !descriptionLeaksIdentity(p.description))
+    .filter((p) => !descriptionLeaksIdentity(p.interests))
+    .filter((p) => !descriptionLeaksIdentity(p.voice))
+    // Hard-reject personas that lead any sample text with "Honestly," —
+    // the strongest AI-tell opener on Reddit right now.
+    .filter((p) => !leadsWithHonestly(p.description))
+    .filter((p) => !leadsWithHonestly(p.voice))
+    .filter((p) => !(Array.isArray(p.styles) && p.styles.some((s) => leadsWithHonestly(s?.directive))))
     // Hard-require non-empty voice. This IS the new register field.
     .filter((p) => p.voice && String(p.voice).trim().length >= 30)
     .map((p) => {

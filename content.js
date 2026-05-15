@@ -578,7 +578,14 @@
     // elements DO nest inside their parents — that's how the tree is laid
     // out. Tracking depth + parentId fixes that and matches what the
     // popup needs to render threaded comments.
+    // Top-level selector stays permissive — historical edge cases where
+    // legitimate comments only match the looser patterns. Recursion uses a
+    // stricter selector below to avoid picking up the inner DOM decorations
+    // (vote containers, action rows, tracking spans) that share the parent
+    // comment's t1_<id> attribute and would otherwise get ingested as ghost
+    // replies with author="unknown" and a partial body.
     const COMMENT_SELECTOR = "shreddit-comment, [data-testid='comment'], [id^='t1_'], div[thingid^='t1_'], [data-comment-id]";
+    const CHILD_COMMENT_SELECTOR = "shreddit-comment, [data-testid='comment']";
     const allRawEls = [...document.querySelectorAll(COMMENT_SELECTOR)];
     // Top-level = comment elements NOT nested inside another comment element.
     const topLevelEls = allRawEls.filter((el) => {
@@ -606,7 +613,13 @@
       const body = bodyEl ? extractRichText(bodyEl) : "";
       const plainPreview = bodyEl?.textContent?.trim() || "";
       const id = commentIdOf(el);
-      if (body && !seenTexts.has(plainPreview)) {
+      // Reject candidates that look like Reddit DOM decorations rather than
+      // real comments: no author resolved AND no comment id. Real comments
+      // always have at least one. This catches inner [id^='t1_'] tracking
+      // divs / vote containers that slip through the recursion when the
+      // selector is permissive enough to ingest them.
+      const looksReal = author !== "unknown" || !!id;
+      if (looksReal && body && !seenTexts.has(plainPreview)) {
         seenTexts.add(plainPreview);
         const hasCode = !!bodyEl?.querySelector("pre, code");
         const hasLinks = !!bodyEl?.querySelector("a");
@@ -628,10 +641,12 @@
         });
       }
       // Recurse into nested children — only the immediate descendants
-      // that are themselves comment elements.
-      const childCommentEls = [...el.querySelectorAll(COMMENT_SELECTOR)].filter((c) => {
+      // that are themselves comment elements. Strict selector here (no
+      // loose [id^='t1_'] / [data-comment-id]) so we don't ingest inner
+      // DOM that happens to carry a t1_<id>-shaped attribute.
+      const childCommentEls = [...el.querySelectorAll(CHILD_COMMENT_SELECTOR)].filter((c) => {
         // Only direct comment-descendants (skip those nested further down).
-        const parent = c.parentElement?.closest(COMMENT_SELECTOR);
+        const parent = c.parentElement?.closest(CHILD_COMMENT_SELECTOR);
         return parent === el;
       });
       for (const child of childCommentEls) {

@@ -633,11 +633,6 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
     `   GOOD names: "warm advisor", "snarky founder", "tech feedback giver", "encouraging lurker", "blunt builder", "thoughtful skeptic", "indie hacker rant", "earnest beginner"`,
     `   BAD names: "cheer", "brain", "dev", "fan", "vibe", "talker" (one-word, obscured, the user can't tell what they mean)`,
     `- exactly 3 sample comments copied VERBATIM from the list below — no edits, no normalization, no rewrites, keep typos and casing and missing periods and fragments`,
-    `- 2-4 short rules — directives the downstream LLM will follow when generating in this voice. Each rule is a SHORT IMPERATIVE LINE the model can act on, MAX 100 chars, focused on opener / length / punctuation / cadence — NOT on broad personality adjectives.`,
-    `   GOOD rules: "do not start with 'Honestly'", "lowercase opener", "no terminal periods", "keep replies under 60 words", "fragments ok, full sentences are suspicious", "one short paragraph, never two"`,
-    `   BAD rules: "be warm", "act enthusiastic", "show curiosity" (vibes, not actionable; the model can't tell when it has obeyed them)`,
-    `   The rules MUST be derived from what the chosen samples actually do — observe their openers, punctuation habits, length, and codify those as instructions for matching new drafts.`,
-    `   ALWAYS include "do not start with 'Honestly'" as one of the rules. This is the strongest AI-comment opener on Reddit and is universally banned across personas.`,
     ``,
     `Voices should sound like real Redditors typing fast on phones. SKIP comments that smell like AI even if they got upvotes — once you pick them as samples, every future reply that uses this persona inherits their tells. SKIP from the pool:`,
     `- placeholder text like [removed] / [deleted] / "[…]"`,
@@ -656,8 +651,8 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
     commentLines,
     ``,
     `Output a JSON object matching this shape exactly: { "personas": [ ... 3-5 voices ... ] }.`,
-    `Each persona has: name (string), samples (array of exactly 3 verbatim strings from the COMMENTS list above), rules (array of 2-4 short directive strings, always including "do not start with 'Honestly'").`,
-    `Output JSON only — no prose, no markdown fences.`,
+    `Each persona has: name (string) and samples (array of exactly 3 verbatim strings from the COMMENTS list above).`,
+    `Output JSON only, no prose, no markdown fences.`,
   ].join("\n");
 
   // json_object mode → Groq does token-level validity enforcement so the
@@ -705,16 +700,23 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
   // Shape into the persona schema. The user is the final filter — anything
   // that survives the LLM's clustering is offered for saving; the user
   // picks the ones they want. No regex post-validation.
+  // Universal rules appended to every persona. We deliberately do NOT let
+  // the LLM generate per-persona rules anymore — that produced vibes-based
+  // directives like "express gratitude" / "use enthusiastic language" /
+  // "avoid complex thoughts" that pollute downstream reply outputs (worst
+  // case: "share personal goals and experiences" pushes the model toward
+  // inventing a fake personal history, the cancer-tracker failure mode).
+  // The user can still remove this rule via ✕ on the persona card if they
+  // want zero rules on a particular voice.
+  const UNIVERSAL_RULES = ["do not start with 'Honestly'"];
+
   const personas = parsed
     .map((p) => {
       const name = String(p?.name || "").trim().slice(0, 30);
       const samples = Array.isArray(p?.samples)
         ? p.samples.map((s) => String(s || "").trim()).filter((s) => s.length >= 8)
         : [];
-      const rules = Array.isArray(p?.rules)
-        ? p.rules.map((r) => String(r || "").trim()).filter((r) => r.length >= 4 && r.length <= 140).slice(0, 8)
-        : [];
-      return { name, sub, samples, rules };
+      return { name, sub, samples, rules: [...UNIVERSAL_RULES] };
     })
     .filter((p) => p.name && p.samples.length >= 1)
     .slice(0, 6);

@@ -84,7 +84,14 @@ const AVOID_BLOCK =
   "- starting the reply with \"Honestly,\" or \"Honestly\" as the first word. Mid-sentence is fine.\n" +
   "- the hyphen character \"-\" used as punctuation between clauses, in ANY form: \" - \" (with spaces), \"-\" (no spaces), or at the start/end of a clause. Real Reddit users use a period, comma, or just a new sentence. Compound words like \"well-known\", \"long-term\", \"self-promotion\" are the ONLY allowed use of \"-\" — if it's not joining two words into one term, don't use it.\n" +
   "- em-dashes (—). Real Reddit users on phones don't type those.\n" +
-  "- polished, essay-style writing: clean grammar end to end, every sentence complete, formal connectors like \"Furthermore\", \"Additionally\", \"Moreover\", \"In conclusion\", \"That said,\". Real Reddit comments are messier — sentence fragments, lowercase starts, dropped articles, run-on thoughts, casual swears where the samples have them. Match the samples; when in doubt, less polish.\n" +
+  "- polished, essay-style writing: clean grammar end to end, every sentence complete, formal connectors like \"Furthermore\", \"Additionally\", \"Moreover\", \"In conclusion\", \"That said,\". Real Reddit comments are messier — sentence fragments, lowercase starts, dropped articles, run-on thoughts, casual swears where the samples have them. Match the samples; when in doubt, less polish.";
+
+// Comment/reply-only length anchor. Posts don't get a length rule because
+// the persona samples are comments — anchoring post length to sample length
+// produces 50-word "posts" on a sub where real posts run 150-300 words. For
+// posts the sub-memory block carries length conventions implicitly via the
+// "what works for posts" patterns, and the model picks an appropriate shape.
+const REPLY_LENGTH_AVOID =
   "- replies longer than the samples. If the samples average 30 words, a 100-word reply is too long. Default to a 1-3 sentence reaction; only go longer if the target genuinely needs more (a question that requires explanation, a story being responded to in kind).";
 
 // Per-mode tail. Everything else in the prompt is identical across modes.
@@ -243,7 +250,12 @@ export function buildPrompt({
     sections.push("", `AVAILABLE FLAIRS: ${availableFlairs}. Pick exactly one or write "None".`);
   }
 
-  sections.push("", AVOID_BLOCK);
+  // Comment/reply gets the AVOID block + the length rule; posts get the
+  // AVOID block alone (length anchors against comment-shaped samples,
+  // which produces unnaturally short posts on subs where real posts run
+  // 150-300 words).
+  const isCommentSide = mode === "comment" || mode === "reply";
+  sections.push("", isCommentSide ? `${AVOID_BLOCK}\n${REPLY_LENGTH_AVOID}` : AVOID_BLOCK);
   sections.push("", FORMAT_HINTS[mode] || FORMAT_HINTS.comment);
 
   return sections.join("\n");

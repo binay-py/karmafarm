@@ -657,45 +657,21 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
     ``,
     `Output a JSON object matching this shape exactly: { "personas": [ ... 3-5 voices ... ] }.`,
     `Each persona has: name (string), samples (array of exactly 3 verbatim strings from the COMMENTS list above), rules (array of 2-4 short directive strings, always including "do not start with 'Honestly'").`,
+    `Output JSON only — no prose, no markdown fences.`,
   ].join("\n");
 
-  // Strict JSON schema → Groq does constrained decoding and the model
-  // cannot emit invalid JSON. Previously, Reddit-markdown escapes like
-  // \- (escaped list-item dashes) appeared raw inside JSON strings and
-  // broke JSON.parse downstream. With strict mode the model encodes them
-  // correctly at the token level. Root has to be an OBJECT in strict mode
-  // (Groq + OpenAI both require this), so we wrap the array as { personas }.
-  const personaSchema = {
-    type: "json_schema",
-    json_schema: {
-      name: "persona_clusters",
-      strict: true,
-      schema: {
-        type: "object",
-        properties: {
-          personas: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                name: { type: "string" },
-                samples: { type: "array", items: { type: "string" } },
-                rules: { type: "array", items: { type: "string" } },
-              },
-              required: ["name", "samples", "rules"],
-              additionalProperties: false,
-            },
-          },
-        },
-        required: ["personas"],
-        additionalProperties: false,
-      },
-    },
-  };
+  // json_object mode → Groq does token-level validity enforcement so the
+  // model cannot emit invalid JSON. Reddit markdown escapes like \-
+  // (escaped list-item dashes from sample comments) get encoded as \\-
+  // automatically — that's the bug we're killing here. json_schema would
+  // also pin the shape, but Llama 3.3 70B on Groq doesn't support it
+  // (only the smaller json_object mode). Schema validity is enforced by
+  // the prompt's positive shape example instead.
+  const responseFormat = { type: "json_object" };
 
   let raw;
   try {
-    raw = await llmCall(prompt, { responseFormat: personaSchema });
+    raw = await llmCall(prompt, { responseFormat });
   } catch (e) {
     return { ok: false, error: "LLM call failed: " + (e?.message || e) };
   }

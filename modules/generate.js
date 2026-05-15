@@ -135,6 +135,19 @@ function intentLine(intent, project, promoStyle) {
   return "INTENT: react authentically. No agenda, just a Reddit comment.";
 }
 
+// Persona-level directives the user typed for this voice. Rendered as a
+// short bullet list so the model treats each line as a hard constraint
+// rather than a continuous paragraph. Filtered + capped upstream by
+// normalizeRules() in persona-store.
+function formatPersonaRulesBlock(rules) {
+  const cleaned = rules.map((r) => String(r || "").trim()).filter(Boolean);
+  if (cleaned.length === 0) return "";
+  return [
+    "RULES (this voice always follows these — user-defined for this persona):",
+    ...cleaned.map((r) => `- ${r}`),
+  ].join("\n");
+}
+
 function formatProjectBlock(project) {
   if (!project || !project.pitch) return "";
   const lines = ["PROJECT (what you built, mention naturally in the reply):"];
@@ -168,6 +181,10 @@ export function buildPrompt({
   subRules,
   project,
   promoStyle,
+  // Per-persona user-typed directives, e.g. "do not start with 'Honestly'",
+  // "keep replies under 50 words". Optional — empty array means no RULES
+  // block in the prompt. These are user input, not rules we invented.
+  personaRules,
 }) {
   const sections = [
     "TARGET:",
@@ -176,6 +193,10 @@ export function buildPrompt({
     "VOICE SAMPLES (real upvoted Reddit comments — imitate sentence shape, slang, casing, length, punctuation):",
     formatSamples(samples),
   ];
+
+  if (Array.isArray(personaRules) && personaRules.length) {
+    sections.push("", formatPersonaRulesBlock(personaRules));
+  }
 
   if (intent === "promote" && project?.pitch) {
     sections.push("", formatProjectBlock(project));
@@ -390,6 +411,7 @@ export async function handleGenerate({
       subRules,
       project: resolvedIntent === "promote" ? project : null,
       promoStyle: resolvedIntent === "promote" ? promoStyle : undefined,
+      personaRules: Array.isArray(persona.rules) ? persona.rules : [],
     });
 
     const raw = await llmCall(prompt);

@@ -20,6 +20,7 @@ import {
   consumeMigrationNotice,
   addPersona,
   removePersona,
+  updatePersona,
 } from "../modules/persona-store.js";
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -3558,6 +3559,84 @@ document.addEventListener("DOMContentLoaded", async () => {
         });
         card.appendChild(samplesEl);
       }
+
+      // Persona rules — user-typed directives applied at generate time
+      // for THIS voice. Optional; empty list = nothing renders here.
+      const rulesEl = document.createElement("div");
+      rulesEl.className = "persona-rules";
+      const renderRules = () => {
+        rulesEl.innerHTML = "";
+        const head = document.createElement("div");
+        head.className = "persona-rules-head";
+        head.textContent = "Rules";
+        rulesEl.appendChild(head);
+
+        const list = Array.isArray(p.rules) ? p.rules : [];
+        if (list.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "persona-rules-empty";
+          empty.textContent = "no rules yet — e.g. \"do not start with 'Honestly'\"";
+          rulesEl.appendChild(empty);
+        } else {
+          const ul = document.createElement("ul");
+          ul.className = "persona-rules-list";
+          list.forEach((r, idx) => {
+            const li = document.createElement("li");
+            li.className = "persona-rule-item";
+            const text = document.createElement("span");
+            text.className = "persona-rule-text";
+            text.textContent = String(r);
+            const del = document.createElement("button");
+            del.type = "button";
+            del.className = "persona-rule-del";
+            del.title = "Remove this rule";
+            del.textContent = "✕";
+            del.addEventListener("click", async () => {
+              const next = (Array.isArray(p.rules) ? p.rules : []).filter((_, i) => i !== idx);
+              const updated = await updatePersona(p.id, { rules: next });
+              if (updated) p.rules = updated.rules;
+              renderRules();
+            });
+            li.appendChild(text);
+            li.appendChild(del);
+            ul.appendChild(li);
+          });
+          rulesEl.appendChild(ul);
+        }
+
+        const inputRow = document.createElement("div");
+        inputRow.className = "persona-rule-input-row";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "persona-rule-input";
+        input.placeholder = "Add a rule (e.g. do not start with \"Honestly\")";
+        input.maxLength = 140;
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "persona-rule-add";
+        addBtn.textContent = "+";
+        const submit = async () => {
+          const v = String(input.value || "").trim();
+          if (!v) return;
+          const next = [...(Array.isArray(p.rules) ? p.rules : []), v];
+          const updated = await updatePersona(p.id, { rules: next });
+          if (updated) p.rules = updated.rules;
+          input.value = "";
+          renderRules();
+        };
+        addBtn.addEventListener("click", submit);
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            submit();
+          }
+        });
+        inputRow.appendChild(input);
+        inputRow.appendChild(addBtn);
+        rulesEl.appendChild(inputRow);
+      };
+      renderRules();
+      card.appendChild(rulesEl);
 
       personaListEl.appendChild(card);
     });

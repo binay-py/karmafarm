@@ -17,7 +17,13 @@ const PERSONAS_KEY = "personas";
 const MIGRATION_DONE_KEY = "kf_personas_samples_v1_migrated";
 const MIGRATION_PENDING_NOTICE_KEY = "kf_personas_migration_notice_pending";
 
-/** New persona shape. Anything missing `samples` is treated as legacy. */
+/**
+ * New persona shape. Anything missing `samples` is treated as legacy.
+ *
+ * `rules` is optional — short user-typed directives applied when this
+ * persona generates ("do not start convo with 'Honestly'", "keep replies
+ * under 50 words"). Empty / missing means no rules block in the prompt.
+ */
 function isNewShape(p) {
 	return (
 		p &&
@@ -28,6 +34,22 @@ function isNewShape(p) {
 		p.samples.length > 0 &&
 		p.samples.every((s) => typeof s === "string" && s.trim().length > 0)
 	);
+}
+
+/** Normalize a rules array — strip empties, trim, cap length, dedupe. */
+export function normalizeRules(rules) {
+	if (!Array.isArray(rules)) return [];
+	const seen = new Set();
+	const out = [];
+	for (const r of rules) {
+		const v = String(r || "").trim().slice(0, 140);
+		if (!v) continue;
+		const key = v.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(v);
+	}
+	return out.slice(0, 12);
 }
 
 /**
@@ -79,12 +101,28 @@ export async function addPersona(p) {
 		id: p.id || `p_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
 		createdAt: p.createdAt || Date.now(),
 		...p,
+		rules: normalizeRules(p.rules),
 	};
 	if (!isNewShape(stamped)) {
 		throw new Error("Invalid persona shape — needs name, sub, and 1+ samples.");
 	}
 	await savePersonas([...list, stamped]);
 	return stamped;
+}
+
+/** Update one persona by id. Only the passed fields are changed. */
+export async function updatePersona(id, patch) {
+	const list = await loadPersonas();
+	const next = list.map((p) => {
+		if (p.id !== id) return p;
+		const merged = { ...p, ...patch };
+		if (patch && Object.prototype.hasOwnProperty.call(patch, "rules")) {
+			merged.rules = normalizeRules(patch.rules);
+		}
+		return merged;
+	});
+	await savePersonas(next);
+	return next.find((p) => p.id === id) || null;
 }
 
 /** Remove a persona by id. Idempotent. */

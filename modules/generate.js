@@ -633,6 +633,11 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
     `   GOOD names: "warm advisor", "snarky founder", "tech feedback giver", "encouraging lurker", "blunt builder", "thoughtful skeptic", "indie hacker rant", "earnest beginner"`,
     `   BAD names: "cheer", "brain", "dev", "fan", "vibe", "talker" (one-word, obscured, the user can't tell what they mean)`,
     `- exactly 3 sample comments copied VERBATIM from the list below — no edits, no normalization, no rewrites, keep typos and casing and missing periods and fragments`,
+    `- 2-4 short rules — directives the downstream LLM will follow when generating in this voice. Each rule is a SHORT IMPERATIVE LINE the model can act on, MAX 100 chars, focused on opener / length / punctuation / cadence — NOT on broad personality adjectives.`,
+    `   GOOD rules: "do not start with 'Honestly'", "lowercase opener", "no terminal periods", "keep replies under 60 words", "fragments ok, full sentences are suspicious", "one short paragraph, never two"`,
+    `   BAD rules: "be warm", "act enthusiastic", "show curiosity" (vibes, not actionable; the model can't tell when it has obeyed them)`,
+    `   The rules MUST be derived from what the chosen samples actually do — observe their openers, punctuation habits, length, and codify those as instructions for matching new drafts.`,
+    `   ALWAYS include "do not start with 'Honestly'" as one of the rules. This is the strongest AI-comment opener on Reddit and is universally banned across personas.`,
     ``,
     `Voices should sound like real Redditors typing fast on phones. SKIP comments that smell like AI even if they got upvotes — once you pick them as samples, every future reply that uses this persona inherits their tells. SKIP from the pool:`,
     `- placeholder text like [removed] / [deleted] / "[…]"`,
@@ -652,7 +657,11 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
     ``,
     `Output JSON ONLY, no prose, no markdown fences. Schema:`,
     `[`,
-    `  { "name": "...", "samples": ["...", "...", "..."] }`,
+    `  {`,
+    `    "name": "...",`,
+    `    "samples": ["...", "...", "..."],`,
+    `    "rules": ["do not start with 'Honestly'", "lowercase opener", "no terminal periods"]`,
+    `  }`,
     `  // 3 to 5 voices total`,
     `]`,
   ].join("\n");
@@ -687,7 +696,10 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
       const samples = Array.isArray(p?.samples)
         ? p.samples.map((s) => String(s || "").trim()).filter((s) => s.length >= 8)
         : [];
-      return { name, sub, samples };
+      const rules = Array.isArray(p?.rules)
+        ? p.rules.map((r) => String(r || "").trim()).filter((r) => r.length >= 4 && r.length <= 140).slice(0, 8)
+        : [];
+      return { name, sub, samples, rules };
     })
     .filter((p) => p.name && p.samples.length >= 1)
     .slice(0, 6);

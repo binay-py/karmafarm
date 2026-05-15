@@ -1686,12 +1686,6 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   color: var(--text2);
   margin-bottom: 4px;
 }
-.persona-rules-empty {
-  font-size: 11px;
-  color: var(--text2);
-  font-style: italic;
-  margin-bottom: 6px;
-}
 .persona-rules-list {
   list-style: none;
   padding: 0;
@@ -1730,41 +1724,6 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 .persona-rule-del:hover {
   background: var(--accent);
   color: #fff;
-}
-.persona-rule-input-row {
-  display: flex;
-  gap: 4px;
-}
-.persona-rule-input {
-  flex: 1;
-  font-size: 11px;
-  padding: 4px 6px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  border-radius: 3px;
-  outline: none;
-}
-.persona-rule-input:focus {
-  border-color: var(--accent);
-}
-.persona-rule-add {
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  cursor: pointer;
-  font-size: 14px;
-  border-radius: 3px;
-}
-.persona-rule-add:hover {
-  background: var(--accent);
-  color: #fff;
-  border-color: var(--accent);
 }
 .persona-suggest-fit {
   font-size: 10px;

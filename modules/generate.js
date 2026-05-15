@@ -102,8 +102,6 @@ const FORMAT_HINTS = {
   post: "One Reddit post body in the voice of the samples. The next character starts the post.",
   fullpost:
     "One Reddit post in the voice of the samples. Match this shape exactly:\nTITLE: <title>\nFLAIR: <flair>\nBODY: <body>",
-  titles:
-    "Five Reddit post titles in the voice of the samples. Match this shape exactly:\n1. <title>\n2. <title>\n3. <title>\n4. <title>\n5. <title>",
 };
 
 function wordCount(s) {
@@ -160,11 +158,34 @@ function formatProjectBlock(project) {
   return lines.join("\n");
 }
 
+// Sub fingerprint — rendered only for post-side modes. The persona samples
+// teach voice via comment imitation, but they don't teach what a POST on
+// this sub looks like (length, structure, opener conventions). The sub
+// profile fills that gap. Comment / reply modes don't get this block: the
+// thread itself is the context, and the samples are already same-shape
+// (comment → comment), so injecting fingerprint there is noise.
+function formatSubMemoryBlock(subKey, subProfile) {
+  if (!subProfile) return "";
+  const ws = subProfile.writingStyle || {};
+  const worksList = (subProfile.whatWorksForPosts || []).slice(0, 4).map((w) => w.pattern).filter(Boolean);
+  const openers = (subProfile.openerPatterns || []).slice(0, 4);
+  const lines = [];
+  if (Array.isArray(ws.tone) && ws.tone.length) lines.push(`Tone: ${ws.tone.join(", ")}`);
+  if (ws.voice) lines.push(`Voice: ${ws.voice}`);
+  if (worksList.length) lines.push(`What works for posts: ${worksList.join(" · ")}`);
+  if (openers.length) lines.push(`Common openers: ${openers.join(", ")}`);
+  if (lines.length === 0) return "";
+  return [
+    `SUB POST CONVENTIONS (how upvoted posts on r/${subKey} are structured — match these for length, tone, opener style):`,
+    ...lines,
+  ].join("\n");
+}
+
 /**
  * Build the universal prompt.
  *
  * @param {object}   opts
- * @param {string}   opts.mode             - comment | reply | post | fullpost | titles
+ * @param {string}   opts.mode             - comment | reply | post | fullpost
  * @param {string}   opts.target           - the formatted target block (post body + optional parent chain, OR user's topic for post-side modes)
  * @param {Array}    opts.samples          - persona samples: string[] or {text,score}[]
  * @param {string}   opts.intent           - 'react' | 'ask' | 'promote'
@@ -173,6 +194,8 @@ function formatProjectBlock(project) {
  * @param {string}   [opts.subRules]       - sub rules summary (fullpost / promote mode)
  * @param {object}   [opts.project]        - { name, pitch, url } — surfaced only when intent === 'promote'
  * @param {string}   [opts.promoStyle]     - pitch style: 'subtle' | 'story' | 'direct' | 'question'
+ * @param {string}   [opts.subKey]         - lowercase sub name (used in sub-memory block header)
+ * @param {object}   [opts.subMemory]      - sub profile for post-side modes — provides post-structure anchor since samples are comments, not posts
  */
 export function buildPrompt({
   mode,
@@ -184,6 +207,8 @@ export function buildPrompt({
   subRules,
   project,
   promoStyle,
+  subKey,
+  subMemory,
 }) {
   const sections = [
     "TARGET:",
@@ -192,6 +217,13 @@ export function buildPrompt({
     "VOICE SAMPLES (real upvoted Reddit comments — imitate sentence shape, slang, casing, length, punctuation):",
     formatSamples(samples),
   ];
+
+  // Post-side modes get sub-fingerprint context. Samples are comments;
+  // the sub-memory block fills in what posts on this sub look like.
+  if ((mode === "post" || mode === "fullpost") && subMemory) {
+    const block = formatSubMemoryBlock(subKey || "this sub", subMemory);
+    if (block) sections.push("", block);
+  }
 
   if (intent === "promote" && project?.pitch) {
     sections.push("", formatProjectBlock(project));
@@ -328,7 +360,7 @@ export async function handleGenerate({
     // ===== Build the TARGET block =====
     //
     // comment/reply: live post body (+ parent chain if replying)
-    // post/fullpost/titles: the user's idea / topic
+    // post/fullpost: the user's idea / topic
     const isCommentSide = mode === "comment" || mode === "reply";
     let target = "";
     if (isCommentSide && threadPost?.url) {
@@ -386,6 +418,19 @@ export async function handleGenerate({
       }
     }
 
+    // ===== Sub memory for post-side modes =====
+    //
+    // Persona samples are COMMENTS, not posts. For post/fullpost they teach
+    // voice but not post structure (length, opener style, what works on this
+    // sub). The sub profile from sub-study fills that gap. Best-effort: if
+    // the sub hasn't been studied yet, formatSubMemoryBlock returns "" and
+    // the prompt omits the block — no placeholder, no degraded output.
+    let subMemory = null;
+    const subKey = (subreddit || "").replace(/^r\//, "").toLowerCase();
+    if ((mode === "post" || mode === "fullpost") && subKey) {
+      try { subMemory = await getSubProfile(subKey); } catch (_) { /* best-effort */ }
+    }
+
     // ===== Build the prompt =====
     //
     // No relevance gate. If the user opted into promote, they meant it —
@@ -393,10 +438,6 @@ export async function handleGenerate({
     // (pitch + URL) + pitch-style shape is in the prompt; the model uses
     // them to write a natural mention. The user is the final filter on
     // whether the resulting draft is fit to post.
-    //
-    // No sub-memory injection, no anti-AI rules block, no URL safety net
-    // post-process. The samples carry the sub voice; the model returns
-    // what it returns; the user decides whether to ship it.
     const prompt = buildPrompt({
       mode,
       target,
@@ -407,6 +448,8 @@ export async function handleGenerate({
       subRules,
       project: resolvedIntent === "promote" ? project : null,
       promoStyle: resolvedIntent === "promote" ? promoStyle : undefined,
+      subKey,
+      subMemory,
     });
 
     const raw = await llmCall(prompt);

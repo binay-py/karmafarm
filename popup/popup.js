@@ -541,7 +541,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (proBadge) proBadge.style.display = "inline";
 
   const INITIAL_VISIBLE = 4;
-  let currentMode = "titles";
+  let currentMode = "comment";
   let isFullPostMode = false;
   let lastPageData = null;
   let selectedCommentIdx = "";
@@ -636,8 +636,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       // Set mode directly — the old "click the mode-bar button" path is
       // dead since the mode bar was removed. Without this, currentMode
-      // stayed at the default ("titles") on restore and displayResults
-      // rendered "Post to Reddit" buttons in place of Reply/Comment.
+      // stayed at the default on restore and displayResults rendered
+      // the wrong primary CTA (Post-to-Reddit in place of Reply/Comment).
       if (snap.mode) {
         currentMode = snap.mode;
         if (snap.mode === "fullpost") isFullPostMode = true;
@@ -2284,17 +2284,17 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // ===== Improvement #11: Subreddit Presets =====
   const SUBREDDIT_PRESETS = {
-    askreddit: { mode: "titles", tone: "default" },
-    showerthoughts: { mode: "titles", tone: "funny" },
-    unpopularopinion: { mode: "titles", tone: "controversial" },
-    todayilearned: { mode: "titles", tone: "informative" },
+    askreddit: { mode: "fullpost", tone: "default" },
+    showerthoughts: { mode: "fullpost", tone: "funny" },
+    unpopularopinion: { mode: "fullpost", tone: "controversial" },
+    todayilearned: { mode: "fullpost", tone: "informative" },
     tifu: { mode: "post", tone: "funny" },
     amitheasshole: { mode: "post", tone: "default" },
     nosleep: { mode: "post", tone: "default" },
     writingprompts: { mode: "post", tone: "default" },
-    funny: { mode: "titles", tone: "funny" },
-    memes: { mode: "titles", tone: "funny" },
-    aww: { mode: "titles", tone: "wholesome" },
+    funny: { mode: "fullpost", tone: "funny" },
+    memes: { mode: "fullpost", tone: "funny" },
+    aww: { mode: "fullpost", tone: "wholesome" },
     changemyview: { mode: "post", tone: "informative" },
   };
   let lastAppliedPreset = "";
@@ -2944,12 +2944,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const chars = text.length;
       const countEl = document.createElement("span");
       countEl.className = "result-count";
-      if (currentMode === "titles") {
-        const charClass = chars < 250 ? "char-green" : chars <= 300 ? "char-yellow" : "char-red";
-        countEl.innerHTML = words + "w · <span class=\"" + charClass + "\">" + chars + "/300</span>";
-      } else {
-        countEl.textContent = words + "w · " + chars + "c";
-      }
+      countEl.textContent = words + "w · " + chars + "c";
 
       meta.appendChild(scoreDiv);
       meta.appendChild(countEl);
@@ -2989,21 +2984,6 @@ document.addEventListener("DOMContentLoaded", async () => {
           primaryBtn.disabled = true;
           primaryBtn.textContent = "...";
           await commentOnPost(text, primaryBtn);
-        });
-      } else if (currentMode === "titles" && sub) {
-        primaryBtn = mkBtn("Post to Reddit", "primary cta-full", async () => {
-          const payload = { title: text };
-          await copyToClipboard(text);
-          // If already on the submit page, fill it in place (no new tab).
-          if (await tryFillCurrentSubmit(sub, payload)) {
-            showToast("Filled title in this tab");
-            return;
-          }
-          await stashPendingPaste(payload);
-          await openExternal(
-            "https://www.reddit.com/r/" + encodeURIComponent(sub) +
-            "/submit?title=" + encodeURIComponent(text)
-          );
         });
       } else if (currentMode === "post" && sub) {
         // Post mode: we only generated a BODY — no title. Don't auto-fill
@@ -4027,29 +4007,6 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
-    // Ctrl+1/2/3 to switch modes (blocked in fullpost mode)
-    if (isFullPostMode) return;
-    if (e.key === "1") {
-      e.preventDefault();
-      modeBtns.forEach((b) => b.classList.remove("active"));
-      document.querySelector('[data-mode="titles"]').classList.add("active");
-      currentMode = "titles";
-      updateQuickReactionsVisibility();
-    }
-    if (e.key === "2") {
-      e.preventDefault();
-      modeBtns.forEach((b) => b.classList.remove("active"));
-      document.querySelector('[data-mode="post"]').classList.add("active");
-      currentMode = "post";
-      updateQuickReactionsVisibility();
-    }
-    if (e.key === "3") {
-      e.preventDefault();
-      modeBtns.forEach((b) => b.classList.remove("active"));
-      document.querySelector('[data-mode="comment"]').classList.add("active");
-      currentMode = "comment";
-      updateQuickReactionsVisibility();
-    }
   });
 
   // ===== Error Helpers =====

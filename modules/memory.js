@@ -355,7 +355,7 @@ export function formatSubMemoryBlock(sub, profile, mode) {
   // Pick the right "what works" bucket for this mode. Falls back to the
   // mode-agnostic legacy bucket when no mode-specific items exist.
   const pickWorks = () => {
-    const byMode = m === "post" || m === "fullpost" || m === "titles"
+    const byMode = m === "post" || m === "fullpost"
       ? profile.whatWorksForPosts
       : m === "comment"
         ? profile.whatWorksForComments
@@ -382,7 +382,7 @@ export function formatSubMemoryBlock(sub, profile, mode) {
     if (m === "comment" && Array.isArray(ws.lengthRange.comment) && ws.lengthRange.comment.length === 2) {
       return `${ws.lengthRange.comment[0]}-${ws.lengthRange.comment[1]} sentences`;
     }
-    if ((m === "post" || m === "fullpost" || m === "titles") && Array.isArray(ws.lengthRange.post) && ws.lengthRange.post.length === 2) {
+    if ((m === "post" || m === "fullpost") && Array.isArray(ws.lengthRange.post) && ws.lengthRange.post.length === 2) {
       return `${ws.lengthRange.post[0]}-${ws.lengthRange.post[1]} words`;
     }
     return "";

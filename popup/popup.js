@@ -2581,13 +2581,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       showError("Pick a persona first. That's the voice for the generation.");
       return;
     }
-    // Stance is the persona's specific directive for THIS generation.
-    // Required whenever the picker is visible (comment + fullpost modes).
-    const stanceRequired = currentMode === "comment" || currentMode === "fullpost";
-    if (stanceRequired && !selectedReaction) {
-      showError("Pick a stance. It's the persona's directive for this reply.");
-      return;
-    }
+    // The legacy stance / mood picker is gone — voice transfers via the
+    // persona's sample comments now, not via a per-persona directive. Any
+    // mood the user wants to convey can be typed into the user-intent
+    // textarea below ("make it skeptical", "be funnier"). Nothing to gate.
+    const stanceRequired = false;
 
     // Compose the topic sent to the LLM. User's intent leads (highest
     // signal — "what you want to say"); page context follows as the

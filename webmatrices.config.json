@@ -1,0 +1,9 @@
+{
+  "toolSlug": "karmafarm",
+  "toolPath": "/karmafarm",
+  "displayName": "KarmaFarm",
+  "priceCents": 999,
+  "priceLabel": "$9.99",
+  "freeTierLabel": "Paid only — no free trial",
+  "coreVersion": "1"
+}

@@ -15,7 +15,61 @@ import {
   LAST_GEN_KEY, LAST_IDEAS_KEY, LAST_PERSONAS_KEY, LAST_STUDY_KEY,
 } from "../modules/op-lifecycle.js";
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
+  // ===== Webmatrices Pro gate =====
+  //
+  // KarmaFarm is paid-only — no free trial. Block ALL feature wiring
+  // until we've confirmed the user is signed in AND has paid via
+  // /api/extension/validate. Background routes the AUTH_CHECK message
+  // through WebmatricesAuth.checkAuth() (cookie-based session,
+  // zero-cache, live every popup open).
+  //
+  // Three states:
+  //   not authenticated → show #wmLockedView (sign-in + unlock buttons)
+  //   authenticated but unpaid → show #wmPaywallView (unlock only)
+  //   authenticated + paid → show #wmMainView, wire the rest of the popup
+  const wmLockedView   = document.getElementById("wmLockedView");
+  const wmPaywallView  = document.getElementById("wmPaywallView");
+  const wmMainView     = document.getElementById("wmMainView");
+  const wmBtnLogin     = document.getElementById("wmBtnLogin");
+  const wmBtnUnlock    = document.getElementById("wmBtnUnlock");
+  const wmBtnUnlockPaid = document.getElementById("wmBtnUnlockPaid");
+
+  wmBtnLogin?.addEventListener("click", () => {
+    chrome.runtime.sendMessage({ type: "OPEN_LOGIN" });
+    window.close();
+  });
+  const openCheckout = () => {
+    chrome.runtime.sendMessage({ type: "OPEN_CHECKOUT" });
+    window.close();
+  };
+  wmBtnUnlock?.addEventListener("click", openCheckout);
+  wmBtnUnlockPaid?.addEventListener("click", openCheckout);
+
+  let wmAuthState;
+  try {
+    wmAuthState = await chrome.runtime.sendMessage({ type: "AUTH_CHECK" });
+  } catch (e) {
+    console.warn("[wm] AUTH_CHECK failed:", e?.message || e);
+    wmAuthState = { authenticated: false, reason: "network_error" };
+  }
+
+  const isAuthed = !!wmAuthState?.authenticated;
+  const isPaid = !!wmAuthState?.usage?.isPaid;
+
+  if (!isAuthed) {
+    if (wmLockedView) wmLockedView.hidden = false;
+    if (wmMainView)   wmMainView.hidden = true;
+    return;  // Abort: don't wire any feature handlers.
+  }
+  if (!isPaid) {
+    if (wmPaywallView) wmPaywallView.hidden = false;
+    if (wmMainView)    wmMainView.hidden = true;
+    return;
+  }
+  // Authenticated + paid → show the real UI.
+  if (wmMainView) wmMainView.hidden = false;
+
   // ===== Reusable custom dropdown =====
   // Wraps a native <select> with a UI-matched trigger + menu. The native
   // select stays in the DOM (hidden) as the source of truth so callsites
@@ -78,6 +132,18 @@ document.addEventListener("DOMContentLoaded", () => {
       optionsContainer = document.createElement("div");
       optionsContainer.className = "kf-select-options";
       menu.appendChild(optionsContainer);
+
+      // Empty-state row — when the underlying <select> has no options the
+      // user opens the dropdown to nothing. Show a non-clickable "Nothing
+      // to select" line so the dropdown communicates that explicitly
+      // instead of looking like a render bug.
+      if (selectEl.options.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "kf-select-option kf-select-empty";
+        empty.setAttribute("aria-disabled", "true");
+        empty.textContent = "Nothing to select";
+        optionsContainer.appendChild(empty);
+      }
 
       const current = selectEl.value;
       for (const opt of selectEl.options) {
@@ -285,8 +351,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const iconMoon = darkToggle?.querySelector(".icon-moon");
   const toastEl = document.getElementById("toast");
 
-  const readPageBtn = document.getElementById("read-page-btn");
-  const readPageStatus = document.getElementById("read-page-status");
   const commentPicker = document.getElementById("comment-picker");
   const commentListEl = document.getElementById("comment-list");
   const commentClearBtn = document.getElementById("comment-clear-btn");
@@ -321,125 +385,134 @@ document.addEventListener("DOMContentLoaded", () => {
   const regenBtn = null;
   const refineInput = null;
   const refineBtn = null;
-  // Premium DOM refs
+  // PRO badge in the header — webmatrices auth gate already passed by
+  // the time popup.js gets here, so this is purely cosmetic.
   const proBadge = document.getElementById("pro-badge");
-  const genCounter = document.getElementById("gen-counter");
-  const genCounterText = document.getElementById("gen-counter-text");
-  const personaLock = document.getElementById("persona-lock");
-  const bulkLock = document.getElementById("bulk-lock");
-  const upgradeModal = document.getElementById("upgrade-modal");
-  const upgradeModalSettings = document.getElementById("upgrade-modal-settings");
-  const upgradeModalClose = document.getElementById("upgrade-modal-close");
 
-  // Premium state
-  let isPremium = false;
-  let dailyGenerations = 0;
-  const FREE_DAILY_LIMIT = 15;
-
-  // ===== Improvement #2: Onboarding / First-Run =====
+  // ===== First-run onboarding =====
+  // Shown once when the user has no saved AI provider AND hasn't dismissed.
+  // The provider picker is sourced from the backend's PROVIDERS catalog
+  // (modules/ai.js → aiGetCatalog), with Groq as default + recommended.
+  // The key URL link + key placeholder swap per provider so the user can
+  // jump straight to the right signup page.
   (async () => {
-    const data = await chrome.storage.local.get(["apiKey", "onboardingDone"]);
-    if (!data.apiKey && !data.onboardingDone) {
-      const overlay = document.getElementById("onboarding-overlay");
-      overlay.style.display = "flex";
+    // Check both legacy `apiKey` (old single-provider shape) AND new
+    // `aiProviders` map. If either exists, skip onboarding — the user
+    // already has something configured.
+    const data = await chrome.storage.local.get(["apiKey", "aiProviders", "onboardingDone"]);
+    const hasAnyProvider = !!data.apiKey ||
+      (data.aiProviders && data.aiProviders.providers
+        && Object.keys(data.aiProviders.providers).length > 0);
+    if (hasAnyProvider || data.onboardingDone) return;
 
-      document.getElementById("onboarding-key-toggle").addEventListener("click", () => {
-        const keyInput = document.getElementById("onboarding-key");
-        const isHidden = keyInput.type === "password";
-        keyInput.type = isHidden ? "text" : "password";
-      });
+    const overlay = document.getElementById("onboarding-overlay");
+    const providerSelect = document.getElementById("onboarding-provider");
+    const keyInput = document.getElementById("onboarding-key");
+    const keyLink = document.getElementById("onboarding-key-link");
 
-      document.getElementById("onboarding-save").addEventListener("click", async () => {
-        const key = document.getElementById("onboarding-key").value.trim();
-        if (!key) { showToast("Please paste your API key."); return; }
-        await chrome.storage.local.set({
-          apiKey: key,
-          apiProvider: "groq",
-          apiUrl: "https://api.groq.com/openai/v1/chat/completions",
-          model: "llama-3.3-70b-versatile",
-          onboardingDone: true,
+    // Fetch the provider catalog so we render the same options the rest
+    // of the UI uses (Settings tab → AI section). Falls back to a Groq-
+    // only hard-coded list if the catalog message fails.
+    let catalog = {};
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "aiGetCatalog" });
+      catalog = res?.catalog || {};
+    } catch (_) { /* */ }
+    const fallback = {
+      groq: {
+        id: "groq", name: "Groq", defaultModel: "llama-3.3-70b-versatile",
+        keyHint: "gsk_...", keyUrl: "https://console.groq.com/keys",
+      },
+    };
+    const providers = Object.keys(catalog).length ? catalog : fallback;
+
+    // Order: Groq first (recommended), then the rest alphabetically by
+    // name. Local-only providers (Ollama, LM Studio) go last because
+    // they don't need a hosted-API key — different setup story.
+    const remoteIds = Object.keys(providers)
+      .filter((id) => !providers[id].localOnly && id !== "groq" && id !== "custom")
+      .sort((a, b) => (providers[a].name || a).localeCompare(providers[b].name || b));
+    const localIds = Object.keys(providers).filter((id) => providers[id].localOnly).sort();
+    const ordered = ["groq", ...remoteIds, ...(providers.custom ? ["custom"] : []), ...localIds]
+      .filter((id) => providers[id]);
+
+    providerSelect.innerHTML = "";
+    ordered.forEach((id) => {
+      const def = providers[id];
+      const opt = document.createElement("option");
+      opt.value = id;
+      opt.textContent = id === "groq"
+        ? `${def.name} (recommended, free tier)`
+        : def.localOnly ? `${def.name} (local)` : def.name;
+      providerSelect.appendChild(opt);
+    });
+    providerSelect.value = "groq";
+
+    function syncProviderUI() {
+      const def = providers[providerSelect.value];
+      if (!def) return;
+      keyInput.placeholder = def.keyHint || "API key";
+      if (def.keyUrl) {
+        keyLink.href = def.keyUrl;
+        keyLink.textContent = def.keyUrl.replace(/^https?:\/\//, "");
+        keyLink.parentElement.style.display = "";
+      } else {
+        keyLink.parentElement.style.display = "none";
+      }
+      // Local providers don't need a key — flip the input to optional.
+      keyInput.disabled = !!def.localOnly;
+      keyInput.placeholder = def.localOnly ? "Leave blank for local server" : (def.keyHint || "API key");
+    }
+    syncProviderUI();
+    providerSelect.addEventListener("change", syncProviderUI);
+
+    overlay.style.display = "flex";
+
+    document.getElementById("onboarding-key-toggle").addEventListener("click", () => {
+      keyInput.type = keyInput.type === "password" ? "text" : "password";
+    });
+
+    document.getElementById("onboarding-save").addEventListener("click", async () => {
+      const id = providerSelect.value;
+      const def = providers[id];
+      const key = keyInput.value.trim();
+      if (!def) return;
+      if (!def.localOnly && !key) {
+        showToast("Please paste your API key.");
+        return;
+      }
+      try {
+        // Save through the same backend handler the Settings tab uses —
+        // single write path means we don't drift from the rest of the UI.
+        const res = await chrome.runtime.sendMessage({
+          type: "aiSaveProvider",
+          id,
+          key,
+          model: def.defaultModel || "",
         });
-        overlay.style.display = "none";
-        showToast("API key saved! You're ready to go.");
-      });
-
-      document.getElementById("onboarding-skip").addEventListener("click", async () => {
+        if (!res?.ok) {
+          showToast(res?.error || "Could not save provider.");
+          return;
+        }
         await chrome.storage.local.set({ onboardingDone: true });
         overlay.style.display = "none";
-      });
-    }
+        showToast(`${def.name} saved — you're ready to generate.`);
+      } catch (e) {
+        showToast("Save failed: " + (e?.message || e));
+      }
+    });
+
+    document.getElementById("onboarding-skip").addEventListener("click", async () => {
+      await chrome.storage.local.set({ onboardingDone: true });
+      overlay.style.display = "none";
+    });
   })();
 
-  // ===== Settings (now in-popup) =====
-  // Settings is a tab now — clicking the header cog jumps to it instead
-  // of opening the legacy options page.
-  const settingsBtn = document.getElementById("settings-btn");
-  if (settingsBtn) settingsBtn.addEventListener("click", () => {
-    const btn = document.querySelector('[data-tab="settings"]');
-    if (btn) btn.click();
-  });
-
-  // Options accordion removed — the container is always inline now.
-
-  // ===== Premium: Load status on startup =====
-  async function loadPremiumStatus() {
-    try {
-      const status = await chrome.runtime.sendMessage({ type: "getPremiumStatus" });
-      if (!status) return; // service worker not ready
-      isPremium = !!status.isPremium;
-      dailyGenerations = status.dailyGenerations || 0;
-
-      // Show/hide PRO badge
-      if (proBadge) proBadge.style.display = isPremium ? "inline" : "none";
-
-      // Show/hide lock badges
-      if (personaLock) personaLock.style.display = isPremium ? "none" : "inline";
-      if (bulkLock) bulkLock.style.display = isPremium ? "none" : "inline";
-      const flavorPromoteLock = document.getElementById("flavor-promote-lock");
-      if (flavorPromoteLock) flavorPromoteLock.style.display = isPremium ? "none" : "inline";
-
-      // Update generation counter
-      updateGenCounter();
-    } catch (_) {
-      // Service worker may not be ready yet — retry once after delay
-      setTimeout(loadPremiumStatus, 1000);
-    }
-  }
-
-  function updateGenCounter() {
-    if (isPremium) {
-      genCounter.style.display = "none";
-      return;
-    }
-    genCounter.style.display = "block";
-    genCounterText.textContent = `${dailyGenerations}/${FREE_DAILY_LIMIT} generations today`;
-    genCounter.className = "gen-counter";
-    if (dailyGenerations >= FREE_DAILY_LIMIT) {
-      genCounter.classList.add("limit");
-    } else if (dailyGenerations >= FREE_DAILY_LIMIT - 3) {
-      genCounter.classList.add("warning");
-    }
-  }
-
-  function showUpgradeModal() {
-    upgradeModal.style.display = "flex";
-  }
-
-  if (upgradeModalClose) upgradeModalClose.addEventListener("click", () => {
-    upgradeModal.style.display = "none";
-  });
-
-  if (upgradeModalSettings) upgradeModalSettings.addEventListener("click", () => {
-    upgradeModal.style.display = "none";
-    const btn = document.querySelector('[data-tab="settings"]');
-    if (btn) btn.click();
-  });
-
-  if (upgradeModal) upgradeModal.addEventListener("click", (e) => {
-    if (e.target === upgradeModal) upgradeModal.style.display = "none";
-  });
-
-  loadPremiumStatus();
+  // Webmatrices auth gate already enforced Pro access at popup boot
+  // (see the wmAuth block at the top of DOMContentLoaded). Anything
+  // reaching this point is signed-in + paid, so we just show the PRO
+  // badge for clarity. No local premium plumbing.
+  if (proBadge) proBadge.style.display = "inline";
 
   const INITIAL_VISIBLE = 4;
   let currentMode = "titles";
@@ -935,29 +1008,13 @@ document.addEventListener("DOMContentLoaded", () => {
     return types.length > 0 ? types : ["general"];
   }
 
-  // ===== Read Page (extracted into reusable function) =====
-  const readPageText = document.getElementById("read-page-text");
-
-  /**
-   * Apply a state to the header read-page icon button.
-   * @param {'idle'|'reading'|'loaded'|'errored'|'not-reddit'} state
-   * @param {string} label - sr-only label + tooltip text
-   * @param {string} [status] - optional secondary line in the tooltip
-   */
-  function setReadPageState(state, label, status) {
-    if (!readPageBtn) return;
-    const stateClass = state === 'idle' ? '' : ` ${state}`;
-    readPageBtn.className = `header-btn header-btn--read${stateClass}`;
-    readPageBtn.disabled = state === 'reading';
-    if (readPageText) readPageText.textContent = label;
-    readPageStatus.hidden = state !== 'loaded' && state !== 'errored';
-    // The dot is a 7x7 pure-visual indicator; the status string lives in
-    // the tooltip / aria-label below. Don't write it into the dot — even
-    // with overflow:hidden it can leak if a future CSS change drops it.
-    const tip = status ? `${label} — ${status}` : label;
-    readPageBtn.title = tip;
-    readPageBtn.setAttribute('aria-label', tip);
-  }
+  // ===== Read Page =====
+  // The header refresh button was removed in favor of the auto-aware
+  // popup (chrome.tabs onActivated/onUpdated listeners re-run readPage
+  // automatically). setReadPageState used to drive that button's
+  // appearance — now a no-op kept for callsite back-compat. Stripping
+  // the calls themselves would be churn for zero gain.
+  function setReadPageState() { /* button removed; auto-aware */ }
 
   /**
    * Enable / disable mode buttons based on what's actually doable on the
@@ -1078,7 +1135,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (data.subreddit) subredditInput.value = data.subreddit;
       topicInput.value = data.topicContext;
-      collapseTopicPeek(data);
 
       // ===== Submit/Create page OR bare subreddit landing — Full Post Mode =====
       // Same UI for both: the Post Now button independently detects the
@@ -1231,39 +1287,10 @@ document.addEventListener("DOMContentLoaded", () => {
     try { await readPage(); } catch (_) { /* popup closing */ }
   });
 
-  // ===== Topic peek — collapse the auto-filled topic to a single line so
-  // the wall of scraped markdown doesn't dominate the popup. =====
-  const topicPeek = document.getElementById("topic-peek");
-  const topicPeekText = topicPeek?.querySelector(".topic-peek-text");
-  const topicEditBtn = document.getElementById("topic-edit-btn");
-
-  function buildPeekText(data) {
-    // Prefer post title; fall back to first non-empty line of topicContext
-    if (data?.postTitle) return data.postTitle;
-    const ctx = (data?.topicContext || "").trim();
-    if (!ctx) return "";
-    const firstLine = ctx.split("\n").find((l) => l.trim()) || "";
-    return firstLine.replace(/^Post:\s*/, "").trim();
-  }
-
-  function collapseTopicPeek(data) {
-    if (!topicPeek || !topicInput) return;
-    const peekText = buildPeekText(data);
-    if (!peekText) { expandTopicPeek(); return; }
-    topicPeekText.textContent = peekText;
-    topicPeek.style.display = "flex";
-    topicInput.style.display = "none";
-  }
-
-  function expandTopicPeek() {
-    if (!topicPeek || !topicInput) return;
-    topicPeek.style.display = "none";
-    topicInput.style.display = "";
-    topicInput.focus();
-  }
-
-  topicPeek?.addEventListener("click", expandTopicPeek);
-  topicEditBtn?.addEventListener("click", (e) => { e.stopPropagation(); expandTopicPeek(); });
+  // Topic-peek UI (collapsed-by-default page-context preview) was removed
+  // when the popup gained the renderContextCard pattern. No JS or HTML
+  // refs remain; the readPage flow now writes topicContext into the
+  // hidden #topic textarea directly.
 
   // ===== Flavor state — derived from the picked persona at generate time =====
   // No toggle, no dropdown. Promote-kind personas signal promotion;
@@ -2707,9 +2734,10 @@ document.addEventListener("DOMContentLoaded", () => {
       });
 
       if (response.error) {
-        if (response.limitReached || response.proRequired) {
-          showUpgradeModal();
-        }
+        // Paywall responses come from background's webmatrices recordDownload
+        // gate (response.paywall === true). Surface the upgrade URL in
+        // the error toast — the popup-level wmLockedView already covers
+        // the unauthenticated case at boot.
         showError(response.error);
       } else {
         displayResults(response.results);
@@ -2720,20 +2748,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // Bump indicator — generation count just changed for this sub.
         refreshMemoryIndicator();
-
-        // Refresh generation counter from actual backend state
-        try {
-          const freshStatus = await chrome.runtime.sendMessage({ type: "getPremiumStatus" });
-          if (freshStatus) {
-            dailyGenerations = freshStatus.dailyGenerations || 0;
-            isPremium = !!freshStatus.isPremium;
-          } else {
-            dailyGenerations++;
-          }
-        } catch (_) {
-          dailyGenerations++;
-        }
-        updateGenCounter();
+        // Premium status comes from webmatrices.com auth now — no local
+        // free-tier counter to refresh after a successful generation.
       }
     } catch (err) {
       showError("Failed to connect to background service. Try reopening the extension.");
@@ -3946,6 +3962,7 @@ document.addEventListener("DOMContentLoaded", () => {
     errorEl.style.display = "none";
   }
 
+
   // ===== Toast =====
   let toastTimer;
   function showToast(msg) {
@@ -3984,7 +4001,6 @@ document.addEventListener("DOMContentLoaded", () => {
       loadMemorySettings(),
       loadProjectSettings(),
       loadPersonas(),
-      loadPremiumDisplay(),
     ]);
   }
 
@@ -4498,63 +4514,10 @@ document.addEventListener("DOMContentLoaded", () => {
     showProjectStatus(isNew ? "Created." : "Saved.", "success");
   });
 
-  // ----- Premium -----
-
-  const planBadge       = document.getElementById("plan-badge");
-  const planDetail      = document.getElementById("plan-detail");
-  const licenseKeyInput = document.getElementById("license-key");
-  const activateBtn     = document.getElementById("activate-btn");
-  const licenseStatusEl = document.getElementById("license-status");
-
-  function showLicenseStatus(msg, type) {
-    if (!licenseStatusEl) return;
-    licenseStatusEl.textContent = msg;
-    licenseStatusEl.className = "settings-status " + (type || "");
-    setTimeout(() => { licenseStatusEl.className = "settings-status"; }, 3000);
-  }
-
-  async function loadPremiumDisplay() {
-    const { licenseKey, isPremium } = await chrome.storage.local.get(["licenseKey", "isPremium"]);
-    if (licenseKeyInput && licenseKey) licenseKeyInput.value = licenseKey;
-    if (planBadge && planDetail) {
-      if (isPremium) {
-        planBadge.textContent = "PRO";
-        planBadge.className = "plan-badge pro";
-        planDetail.textContent = "Unlimited generations";
-      } else {
-        planBadge.textContent = "FREE PLAN";
-        planBadge.className = "plan-badge free";
-        planDetail.textContent = FREE_DAILY_LIMIT_TEXT;
-      }
-    }
-  }
-  const FREE_DAILY_LIMIT_TEXT = "15 generations/day";
-
-  activateBtn?.addEventListener("click", async () => {
-    const key = (licenseKeyInput?.value || "").trim();
-    if (!key) { showLicenseStatus("Enter a license key.", "error"); return; }
-    if (!/^KF-[A-Za-z0-9]{17,}$/.test(key)) {
-      showLicenseStatus("Invalid key format (KF-... 17+ chars).", "error");
-      return;
-    }
-    activateBtn.disabled = true;
-    const orig = activateBtn.textContent;
-    activateBtn.textContent = "Validating…";
-    try {
-      const result = await chrome.runtime.sendMessage({ type: "validateLicense", licenseKey: key });
-      if (result?.valid) {
-        showLicenseStatus("Premium activated.", "success");
-        await loadPremiumDisplay();
-      } else {
-        showLicenseStatus(result?.error || "Invalid license.", "error");
-      }
-    } catch (e) {
-      showLicenseStatus("Validation failed.", "error");
-    } finally {
-      activateBtn.disabled = false;
-      activateBtn.textContent = orig;
-    }
-  });
+  // Plan / license-key UI removed — Pro status now comes from
+  // webmatrices.com cookie auth (popup hard-gates on usage.isPaid at
+  // boot). No local license keys, no daily-free-quota, nothing for the
+  // user to type into Settings.
 
   // Personas: form was hidden by default in new layout — show on click.
   const personaToggleForm = document.getElementById("persona-toggle-form");

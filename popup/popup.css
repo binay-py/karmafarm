@@ -1570,6 +1570,15 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
    above outranks the user-agent `[hidden] { display: none }` rule. */
 .kf-select-option[hidden] { display: none; }
 .kf-select-option:hover { background: var(--accent-bg); color: var(--accent); }
+/* Non-clickable row shown when the dropdown has no options. Muted look,
+   no hover affordance, so it's clearly a status line not an option. */
+.kf-select-empty {
+  color: var(--text2);
+  font-style: italic;
+  cursor: default;
+  background: transparent !important;
+}
+.kf-select-empty:hover { background: transparent !important; color: var(--text2) !important; }
 .kf-select-option[aria-selected="true"] {
   color: var(--accent);
   font-weight: 600;
@@ -1677,6 +1686,56 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* =============================================================================
+   Webmatrices locked view — sign-in + Pro paywall. Adapted from
+   webmatrices-extension-core/popup/locked-view.css. `wm-` prefix avoids
+   colliding with the extension's own popup styles. The container fits the
+   popup's natural width; buttons stretch full-width by default.
+   ========================================================================== */
+.wm-locked {
+  padding: 24px 20px;
+  font-family: inherit;
+  background: var(--bg);
+}
+.wm-locked-msg {
+  margin: 0 0 14px;
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.wm-locked-sub {
+  margin: 10px 0 0;
+  color: var(--text2);
+  font-size: 11.5px;
+  text-align: center;
+}
+.wm-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  transition: background-color 120ms ease;
+}
+.wm-btn-block { margin-top: 8px; }
+.wm-btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+.wm-btn-primary:hover { filter: brightness(0.95); }
+.wm-btn-secondary {
+  background: var(--bg-alt, #f1f3f5);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.wm-btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+.wm-price-label { margin-left: 4px; font-weight: 700; }
 
 /* "Promote my thing" checkbox row + revealed options */
 .promote-toggle-row {
@@ -1912,123 +1971,3 @@ body.dark .comment-tag.code { background: #14532d; color: #4ade80; }
 }
 .sub-memory-card .style-line b { color: var(--text); font-weight: 600; }
 
-/* ===== Generation Counter ===== */
-.gen-counter {
-  text-align: center;
-  padding: 8px 0;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text2);
-}
-
-.gen-counter.warning {
-  color: var(--yellow);
-  font-weight: 700;
-}
-
-.gen-counter.limit {
-  color: var(--red);
-  font-weight: 700;
-}
-
-/* ===== Upgrade Modal ===== */
-.upgrade-modal {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(6px);
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  animation: fadeIn 0.2s ease;
-}
-
-.upgrade-modal-content {
-  background: var(--surface);
-  border-radius: 16px;
-  padding: 28px 24px;
-  width: 330px;
-  max-width: 90%;
-  text-align: center;
-  box-shadow: var(--shadow-lg);
-  animation: slideUp 0.3s ease;
-  border: 1px solid var(--border);
-}
-
-.upgrade-modal-header {
-  font-size: 20px;
-  font-weight: 900;
-  margin-bottom: 8px;
-  background: linear-gradient(135deg, #f59e0b, #d97706, #f59e0b);
-  background-size: 200% auto;
-  animation: shimmer 3s linear infinite;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-.upgrade-modal-text {
-  font-size: 12px;
-  color: var(--text2);
-  margin-bottom: 16px;
-}
-
-.upgrade-features {
-  list-style: none;
-  text-align: left;
-  margin-bottom: 20px;
-  padding: 0;
-}
-
-.upgrade-features li {
-  font-size: 12px;
-  color: var(--text);
-  padding: 5px 0;
-  font-weight: 500;
-}
-
-.upgrade-features li::before {
-  content: "\2713 ";
-  color: var(--green);
-  font-weight: 700;
-  margin-right: 4px;
-}
-
-.upgrade-modal-btn {
-  width: 100%;
-  padding: 12px;
-  font-size: 14px;
-  font-weight: 700;
-  color: #fff;
-  background: linear-gradient(135deg, #f59e0b, #d97706);
-  border: none;
-  border-radius: var(--r);
-  cursor: pointer;
-  margin-bottom: 10px;
-  transition: all 0.25s;
-  box-shadow: 0 4px 15px rgba(245,158,11,0.3);
-}
-
-.upgrade-modal-btn:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 20px rgba(245,158,11,0.4);
-}
-
-.upgrade-modal-close {
-  background: none;
-  border: none;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text2);
-  cursor: pointer;
-  padding: 4px;
-  transition: color 0.2s;
-}
-
-.upgrade-modal-close:hover {
-  color: var(--text);
-}

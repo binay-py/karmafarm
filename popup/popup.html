@@ -31,6 +31,38 @@
     </div>
   </header>
 
+  <!-- ============ Webmatrices Pro gate ============
+       Shown when the user is not signed in OR not paid. Hides the rest of
+       the UI behind a sign-in / unlock prompt. Pure HTML markup adapted
+       from webmatrices-extension-core/popup/locked-view.html; styles live
+       in popup.css under the `.wm-locked` block.
+       ============================================================== -->
+  <section id="wmLockedView" class="wm-locked" hidden>
+    <p class="wm-locked-msg">
+      KarmaFarm is part of <strong>Webmatrices</strong>. Sign in to your account to use it.
+    </p>
+    <button class="wm-btn wm-btn-primary wm-btn-block" id="wmBtnLogin">
+      Sign in to Webmatrices
+    </button>
+    <button class="wm-btn wm-btn-secondary wm-btn-block" id="wmBtnUnlock">
+      Unlock — <span class="wm-price-label">$9.99</span>
+    </button>
+  </section>
+
+  <section id="wmPaywallView" class="wm-locked" hidden>
+    <p class="wm-locked-msg">
+      You're signed in, but KarmaFarm needs a Pro subscription.
+      Unlock once and use the full extension on any sub.
+    </p>
+    <button class="wm-btn wm-btn-primary wm-btn-block" id="wmBtnUnlockPaid">
+      Unlock KarmaFarm Pro — <span class="wm-price-label">$9.99</span>
+    </button>
+    <p class="wm-locked-sub">One-time purchase. Cancel anytime.</p>
+  </section>
+
+  <!-- ============ Main UI (hidden until Pro gate passes) ============ -->
+  <div id="wmMainView" hidden>
+
   <!-- Tab Bar -->
   <nav class="tab-bar">
     <button class="tab-btn active" data-tab="generate">Generate</button>
@@ -161,9 +193,6 @@
     <div id="composer" class="composer">
       <textarea id="user-intent" rows="2" placeholder="Your idea / angle / hot take (optional — leave empty to let the AI infer)"></textarea>
       <button id="generate-btn" class="composer-btn">Generate</button>
-    </div>
-    <div id="gen-counter" class="gen-counter" style="display:none;">
-      <span id="gen-counter-text"></span>
     </div>
 
     <!-- Loading -->
@@ -361,50 +390,24 @@
       <div id="persona-empty" class="empty-state small"><p>No personas yet.</p></div>
     </div>
 
-    <!-- Premium -->
-    <div class="settings-section">
-      <div class="section-bar"><span class="section-label">Plan</span></div>
-      <div class="premium-status">
-        <span class="plan-badge free" id="plan-badge">FREE PLAN</span>
-        <span class="plan-detail" id="plan-detail">15 generations/day</span>
-      </div>
-      <div class="settings-field" style="margin-top:8px;">
-        <label for="license-key">License key</label>
-        <input type="text" id="license-key" placeholder="KF-XXXXXXXXXXXXXXXXX">
-      </div>
-      <button id="activate-btn" class="pill-btn accent" style="width:100%;">Activate License</button>
-      <div id="license-status" class="settings-status"></div>
-    </div>
-
   </section>
 
-  <!-- Upgrade Modal -->
-  <div id="upgrade-modal" class="upgrade-modal" style="display:none;">
-    <div class="upgrade-modal-content">
-      <div class="upgrade-modal-header">Upgrade to PRO</div>
-      <p class="upgrade-modal-text">This feature requires a Premium license.</p>
-      <ul class="upgrade-features">
-        <li>Unlimited daily generations</li>
-        <li>Bulk mode — generate for multiple subreddits</li>
-        <li>Custom personas</li>
-        <li>AI Improve</li>
-      </ul>
-      <button id="upgrade-modal-settings" class="upgrade-modal-btn">Go to Settings</button>
-      <button id="upgrade-modal-close" class="upgrade-modal-close">Close</button>
-    </div>
-  </div>
-
-  <!-- Onboarding Overlay (Improvement #2) -->
+  <!-- Onboarding Overlay — first-run AI provider setup -->
   <div id="onboarding-overlay" class="onboarding-overlay" style="display:none;">
     <div class="onboarding-content">
       <h2 class="onboarding-title">Welcome to KarmaFarm</h2>
       <div class="onboarding-steps">
         <div class="onboarding-step">
           <span class="onboarding-num">1</span>
-          <span>Get a free API key from <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a></span>
+          <span>Pick your AI provider:</span>
         </div>
+        <select id="onboarding-provider" class="onboarding-input"></select>
         <div class="onboarding-step">
           <span class="onboarding-num">2</span>
+          <span>Get an API key from <a id="onboarding-key-link" href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a></span>
+        </div>
+        <div class="onboarding-step">
+          <span class="onboarding-num">3</span>
           <span>Paste it below:</span>
         </div>
         <div class="onboarding-key-row">
@@ -417,10 +420,6 @@
             </svg>
           </button>
         </div>
-        <div class="onboarding-step">
-          <span class="onboarding-num">3</span>
-          <span>Start generating Reddit content!</span>
-        </div>
       </div>
       <button id="onboarding-save" class="primary-btn" style="margin-top:12px;">Save & Start</button>
       <button id="onboarding-skip" class="link-btn" style="margin-top:8px;display:block;text-align:center;width:100%;">Skip for now</button>
@@ -429,6 +428,8 @@
 
   <!-- Toast -->
   <div id="toast" class="toast"></div>
+
+  </div> <!-- /wmMainView -->
 
   <script type="module" src="popup.js"></script>
 </body>

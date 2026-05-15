@@ -1,0 +1,15 @@
+{
+  "name": "karmafarm",
+  "version": "3.0.0",
+  "description": "KarmaFarm — AI-powered Reddit reply + post composer (Webmatrices).",
+  "private": true,
+  "scripts": {
+    "build": "node build.js --prod",
+    "build:dev": "node build.js --dev",
+    "build:store": "node build.js --prod --strip-key",
+    "build:nozip": "node build.js --prod --no-zip"
+  },
+  "devDependencies": {
+    "archiver": "^7.0.1"
+  }
+}

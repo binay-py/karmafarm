@@ -4,7 +4,6 @@
 //   ai.js       — llmCall, pickProviderForTask
 //   memory.js   — sub profiles (sub-driven; populated by sub-study.js)
 //   reddit.js   — hot posts, viral block, top comments, rules, promo regex
-//   premium.js  — quota + premium-feature gating
 
 import {
   llmCall,
@@ -65,11 +64,6 @@ import {
   handleGetSubredditRules,
 } from "./reddit.js";
 
-import {
-  FREE_DAILY_LIMIT,
-  getPremiumStatus,
-  incrementGenerationCount,
-} from "./premium.js";
 
 // ============================================================
 // Tone instruction map (user-selectable tone overrides)
@@ -671,23 +665,10 @@ export async function handleGenerate({
     if (!activeCfg) {
       return { error: "No AI provider configured. Open Settings and add an API key." };
     }
-
-    // Check daily generation limit for free users
-    const premium = await getPremiumStatus();
-    if (premium.limitReached) {
-      return {
-        error: `Daily limit reached (${FREE_DAILY_LIMIT}/${FREE_DAILY_LIMIT}). Upgrade to Premium for unlimited generations.`,
-        limitReached: true,
-      };
-    }
-
-    // PRO-gate Promote-my-thing flavor
-    if (flavor === "promote" && !premium.isPremium) {
-      return {
-        error: "Promote-my-thing is a Premium feature. Upgrade to use it.",
-        proRequired: true,
-      };
-    }
+    // Premium / free-tier / daily-limit checks removed — pay-only access
+    // is enforced upstream by webmatrices.com auth (popup hard-gates on
+    // usage.isPaid; recordDownload rejects unpaid attempts server-side).
+    // By the time handleGenerate runs, the user is authenticated + paid.
 
     // Persona is REQUIRED. Voice authority comes from the picked persona —
     // its `voice` field is the SINGLE source of register/slang/casing
@@ -850,8 +831,8 @@ export async function handleGenerate({
       });
     }
 
-    // Increment generation counter
-    await incrementGenerationCount();
+    // Usage tracking moved server-side via DownloadClient.recordDownload
+    // (called by handleGenerateGated in background.js). No local counter.
 
     return { results, memoryInjected };
   } catch (err) {

@@ -41,6 +41,12 @@ import {
   LAST_GEN_KEY, LAST_IDEAS_KEY, LAST_STUDY_KEY, LAST_PERSONAS_KEY,
 } from "./modules/op-lifecycle.js";
 
+// Pro-only licensing — webmatrices.com auth. Popup hard-gates on isPaid.
+import { WebmatricesAuth } from "./modules/wm-auth.js";
+import { DownloadClient }  from "./modules/wm-download.js";
+const wmAuth = new WebmatricesAuth();
+const wmDownload = new DownloadClient();
+
 import {
   // Rules handler registered in MESSAGE_HANDLERS. The other reddit
   // exports (fetchHotPosts, formatHotPostsBlock,
@@ -48,11 +54,6 @@ import {
   handleGetSubredditRules,
 } from "./modules/reddit.js";
 
-import {
-  // Premium-gated quota check + license validation handler
-  handleGetPremiumStatus,
-  handleValidateLicense,
-} from "./modules/premium.js";
 
 import {
   // Main generation pipeline + adjacent LLM helpers — all registered
@@ -63,8 +64,8 @@ import {
 } from "./modules/generate.js";
 
 // (Tone map, voice rules, promo style guides, prompt builders,
-//  parseResults, premium quota helpers — all live in modules/generate.js
-//  and modules/premium.js.)
+//  parseResults — all live in modules/generate.js. Pro-only access
+//  enforced via webmatrices.com auth, not a local premium module.)
 
 // ===== Popup-presence detector =====
 //
@@ -103,7 +104,33 @@ function notifyIfPopupClosed({ id, title, message }) {
 
 const subLabel = (p) => p?.subreddit ? `r/${String(p.subreddit).replace(/^r\//, "")}` : "Reddit";
 
-const handleGenerateWithLifecycle = withLifecycle(handleGenerate, {
+/** Server-side pay gate around handleGenerate. recordDownload returns
+ *  ok:false with reason "quota_exhausted" or "unauthenticated" when the
+ *  user isn't paid; we surface that as the response error so the popup
+ *  can show the unlock view instead of running the LLM. The popup
+ *  also hard-gates the UI on isPaid — this is defense in depth. */
+async function handleGenerateGated(msg) {
+  const record = await wmDownload.recordDownload({
+    eventKind: "karmafarm_generate",
+    payload: {
+      subreddit: msg?.subreddit || "",
+      mode: msg?.mode || "",
+      personaId: msg?.personaId || "",
+    },
+    extensionVersion: chrome.runtime.getManifest().version,
+  });
+  if (!record.ok) {
+    return {
+      error: record.error || "Generation blocked.",
+      paywall: record.reason === "quota_exhausted" || record.reason === "unauthenticated",
+      reason: record.reason,
+      upgradeUrl: record.upgradeUrl,
+    };
+  }
+  return handleGenerate(msg);
+}
+
+const handleGenerateWithLifecycle = withLifecycle(handleGenerateGated, {
   storageKey: LAST_GEN_KEY,
   paramsFrom: (msg) => ({
     subreddit: msg?.subreddit || "",
@@ -181,10 +208,29 @@ const handlePersonasQuickGenerateWithLifecycle = withLifecycle(handlePersonasQui
 }, notifyIfPopupClosed);
 
 // ===== Message Dispatcher (Step 1) =====
+// ===== Webmatrices auth message handlers =====
+// Popup uses { type: "AUTH_CHECK" } to ask "am I logged in + paid?",
+// and { type: "OPEN_LOGIN" } / { type: "OPEN_CHECKOUT" } to open the
+// respective webmatrices.com pages. Cookie-based session; the actual
+// state lives on the server. No local caching — every popup open
+// hits /api/extension/validate live (zero-cache by design).
+const handleAuthCheck     = () => wmAuth.checkAuth();
+const handleAuthRevalidate = () => wmAuth.checkAuth();
+function handleOpenLogin()    { wmAuth.openLoginPage();    return { ok: true }; }
+function handleOpenCheckout() { wmAuth.openCheckoutPage(); return { ok: true }; }
+
+// Warm the auth state on extension install so the very first popup open
+// doesn't pay the network roundtrip in the loading-state window.
+chrome.runtime.onInstalled?.addListener(() => {
+  wmAuth.checkAuth().catch(() => { /* harmless */ });
+});
+
 const MESSAGE_HANDLERS = {
+  AUTH_CHECK: handleAuthCheck,
+  AUTH_REVALIDATE: handleAuthRevalidate,
+  OPEN_LOGIN: handleOpenLogin,
+  OPEN_CHECKOUT: handleOpenCheckout,
   generate: handleGenerateWithLifecycle,
-  getPremiumStatus: handleGetPremiumStatus,
-  validateLicense: handleValidateLicense,
   getSubredditRules: handleGetSubredditRules,
   submitRedditPost: handleSubmitRedditPost,
   fillCurrentSubmit: handleFillCurrentSubmit,

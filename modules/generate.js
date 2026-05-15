@@ -72,12 +72,22 @@ import {
 // ============================================================
 
 // Per-mode tail. Everything else in the prompt is identical across modes.
+//
+// Each hint is a POSITIVE FORMAT EXAMPLE, not an instruction. Telling an LLM
+// "give me 3 numbered drafts" reads as a request and the model wraps with
+// "Here are three options:" out of helpfulness. Showing the literal shape
+// suppresses the preamble — the model fills in the template rather than
+// responding conversationally.
 const FORMAT_HINTS = {
-  comment:  "Reply in the voice of the samples. Give me exactly 3 numbered drafts.",
-  reply:    "Reply in the voice of the samples. Give me exactly 3 numbered drafts.",
-  post:     "Write a Reddit post in the voice of the samples. Output only the post body, no title, no markdown.",
-  fullpost: "Write a Reddit post in the voice of the samples. Return exactly three lines:\nTITLE: ...\nFLAIR: ...\nBODY: ...",
-  titles:   "Suggest 5 post titles in the voice of the samples. Give me exactly 5 numbered titles, nothing else.",
+  comment:
+    "Three drafts in the voice of the samples. Match this shape exactly:\n1. <draft>\n2. <draft>\n3. <draft>",
+  reply:
+    "Three drafts in the voice of the samples. Match this shape exactly:\n1. <draft>\n2. <draft>\n3. <draft>",
+  post: "One Reddit post body in the voice of the samples. The next character starts the post.",
+  fullpost:
+    "One Reddit post in the voice of the samples. Match this shape exactly:\nTITLE: <title>\nFLAIR: <flair>\nBODY: <body>",
+  titles:
+    "Five Reddit post titles in the voice of the samples. Match this shape exactly:\n1. <title>\n2. <title>\n3. <title>\n4. <title>\n5. <title>",
 };
 
 function wordCount(s) {

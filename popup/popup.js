@@ -2144,8 +2144,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-  personaProjectPicker?.addEventListener("change", () => {
+  personaProjectPicker?.addEventListener("change", async () => {
     personaProjectOverride = personaProjectPicker.value || "";
+    // Re-resolve activeProject so the generate-time read picks up the new
+    // pick. Without this, activeProject keeps the project that was set
+    // when the user first ticked "Promote my thing", and changing the
+    // picker silently has no effect on the actual prompt — the wrong
+    // pitch + URL get threaded into the LLM call.
+    if (currentFlavor === "promote") {
+      activeProject = await resolveActiveProjectFromPicker();
+    }
   });
 
   // Cached lookup of the picked persona's styles, indexed by option value

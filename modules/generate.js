@@ -655,37 +655,76 @@ export async function handlePersonasSuggestFromMemory({ currentSub } = {}) {
     `COMMENTS:`,
     commentLines,
     ``,
-    `Output JSON ONLY, no prose, no markdown fences. Schema:`,
-    `[`,
-    `  {`,
-    `    "name": "...",`,
-    `    "samples": ["...", "...", "..."],`,
-    `    "rules": ["do not start with 'Honestly'", "lowercase opener", "no terminal periods"]`,
-    `  }`,
-    `  // 3 to 5 voices total`,
-    `]`,
+    `Output a JSON object matching this shape exactly: { "personas": [ ... 3-5 voices ... ] }.`,
+    `Each persona has: name (string), samples (array of exactly 3 verbatim strings from the COMMENTS list above), rules (array of 2-4 short directive strings, always including "do not start with 'Honestly'").`,
   ].join("\n");
+
+  // Strict JSON schema → Groq does constrained decoding and the model
+  // cannot emit invalid JSON. Previously, Reddit-markdown escapes like
+  // \- (escaped list-item dashes) appeared raw inside JSON strings and
+  // broke JSON.parse downstream. With strict mode the model encodes them
+  // correctly at the token level. Root has to be an OBJECT in strict mode
+  // (Groq + OpenAI both require this), so we wrap the array as { personas }.
+  const personaSchema = {
+    type: "json_schema",
+    json_schema: {
+      name: "persona_clusters",
+      strict: true,
+      schema: {
+        type: "object",
+        properties: {
+          personas: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                samples: { type: "array", items: { type: "string" } },
+                rules: { type: "array", items: { type: "string" } },
+              },
+              required: ["name", "samples", "rules"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["personas"],
+        additionalProperties: false,
+      },
+    },
+  };
 
   let raw;
   try {
-    raw = await llmCall(prompt);
+    raw = await llmCall(prompt, { responseFormat: personaSchema });
   } catch (e) {
     return { ok: false, error: "LLM call failed: " + (e?.message || e) };
   }
 
   let parsed = null;
   try {
+    // Strict mode guarantees valid JSON, but we still tolerate a stray
+    // markdown fence if a non-Groq provider doesn't honor the schema.
     let s = String(raw).trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
-    const first = s.indexOf("[");
-    const last = s.lastIndexOf("]");
-    if (first !== -1 && last > first) parsed = JSON.parse(s.slice(first, last + 1));
-  } catch (_) {
-    parsed = null;
+    parsed = JSON.parse(s);
+  } catch (e) {
+    return {
+      ok: false,
+      error: "Couldn't parse LLM response as JSON: " + (e?.message || e),
+    };
   }
 
-  if (!Array.isArray(parsed)) {
-    return { ok: false, error: "Couldn't parse LLM response as a JSON array." };
+  // Unwrap { personas: [...] } → [...]. Tolerate a bare array in case a
+  // non-strict provider returned the old shape.
+  const list = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.personas)
+      ? parsed.personas
+      : null;
+
+  if (!Array.isArray(list)) {
+    return { ok: false, error: "LLM response missing 'personas' array." };
   }
+  parsed = list;
 
   // Shape into the persona schema. The user is the final filter — anything
   // that survives the LLM's clustering is offered for saving; the user

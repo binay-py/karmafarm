@@ -147,21 +147,28 @@ export async function callGemini({ key, model, baseUrl, prompt }) {
   return text;
 }
 
-export async function callOpenAILike({ key, model, url, prompt }) {
+export async function callOpenAILike({ key, model, url, prompt, responseFormat }) {
   const headers = { "Content-Type": "application/json" };
   if (key) headers["Authorization"] = "Bearer " + key;
   // Plain request body. Strict providers (Groq) reject any unknown
   // property — no reasoning flags, no enable_thinking. Groq is the
   // primary path; pick non-reasoning models for the others.
+  //
+  // responseFormat is opt-in per call. When passed (e.g. for the persona
+  // suggester), enables constrained decoding so the model can't emit
+  // invalid JSON — Reddit-markdown escapes like \- that previously broke
+  // JSON.parse get encoded correctly at the token level.
+  const body = {
+    model,
+    messages: [{ role: "user", content: prompt }],
+    temperature: 0.9,
+    max_tokens: 2048,
+  };
+  if (responseFormat) body.response_format = responseFormat;
   const res = await fetch(url || DEFAULT_API_URL, {
     method: "POST",
     headers,
-    body: JSON.stringify({
-      model,
-      messages: [{ role: "user", content: prompt }],
-      temperature: 0.9,
-      max_tokens: 2048,
-    }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -197,7 +204,7 @@ export async function callOpenAILike({ key, model, url, prompt }) {
 /** Single LLM entry point. Picks provider based on task + opts, delegates
  *  to the right transport, returns the raw text response. Throws if no
  *  provider is configured for the task. */
-export async function llmCall(prompt, { task = "generate", ...opts } = {}) {
+export async function llmCall(prompt, { task = "generate", responseFormat, ...opts } = {}) {
   const cfg = await pickProviderForTask(task, opts);
   if (!cfg) {
     throw new Error(
@@ -205,9 +212,19 @@ export async function llmCall(prompt, { task = "generate", ...opts } = {}) {
     );
   }
   if (cfg.shape === "gemini") {
+    // Gemini ignores responseFormat for now — its structured-output API
+    // shape differs from OpenAI's. The suggester falls back to text mode
+    // there; not perfect but acceptable until we add Gemini-specific
+    // schema support.
     return callGemini({ key: cfg.key, model: cfg.model, baseUrl: cfg.url, prompt });
   }
-  return callOpenAILike({ key: cfg.key, model: cfg.model, url: cfg.url, prompt });
+  return callOpenAILike({
+    key: cfg.key,
+    model: cfg.model,
+    url: cfg.url,
+    prompt,
+    responseFormat,
+  });
 }
 
 /** Translate an HTTP status into a human-readable error message. Prefers

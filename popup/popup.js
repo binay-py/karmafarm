@@ -582,6 +582,13 @@ document.addEventListener("DOMContentLoaded", async () => {
           userIntent: userIntentInput?.value || "",
           selectedCommentIdx,
           results: lastDisplayedResults,
+          // Promote state — without these the user ticks "Promote my thing",
+          // pops focus to the Reddit tab, comes back, and silently gets a
+          // react-intent generation because the checkbox UI is fresh while
+          // currentIntent reverted to default.
+          intent: currentIntent,
+          promoStyle: currentPromoStyle,
+          projectId: activeProject?.id || personaProjectOverride || "",
           // Page identity — the snapshot is per-post. On restore we only
           // restore if the user reopens the popup on the same post; a
           // different post gets a fresh slate until they hit Reload.
@@ -635,6 +642,32 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (snap.topic) topicInput.value = snap.topic;
       if (snap.userIntent && userIntentInput) userIntentInput.value = snap.userIntent;
       if (snap.selectedCommentIdx) selectedCommentIdx = snap.selectedCommentIdx;
+
+      // Restore promote state. The checkbox + activeProject + currentIntent
+      // all need to come back in sync; otherwise the UI looks one way and
+      // the generate call sends another. resolveActiveProjectFromPicker
+      // hits storage to load the project record — async, so we await
+      // before letting any handler read activeProject.
+      if (snap.promoStyle) currentPromoStyle = snap.promoStyle;
+      if (snap.projectId) personaProjectOverride = snap.projectId;
+      if (snap.intent === "promote") {
+        const cb = document.getElementById("promote-checkbox");
+        if (cb) cb.checked = true;
+        currentIntent = "promote";
+        try {
+          activeProject = await resolveActiveProjectFromPicker();
+          if (!activeProject) {
+            // Project that was promoted with is gone — fall back to react
+            // and uncheck so the user sees an honest state.
+            if (cb) cb.checked = false;
+            currentIntent = "react";
+          }
+        } catch (_) {
+          if (cb) cb.checked = false;
+          currentIntent = "react";
+        }
+        try { await syncProjectPickerVisibility(); } catch (_) {}
+      }
 
       // Full lastPageData restore — drives the comments picker + post-
       // context buttons. Falls back to a minimal stub for older snapshots

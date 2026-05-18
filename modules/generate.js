@@ -156,12 +156,34 @@ function intentLine(intent, project, promoStyle) {
   return "INTENT: react authentically. No agenda, just a Reddit comment.";
 }
 
+// Render the full project context. The UI captures six fields (name, pitch,
+// url, audience, doList, dontList) but the prior version of this block only
+// emitted three — the audience + do/don't directives that the user typed
+// into Settings were stored, displayed back to them, and silently dropped
+// before the LLM call. That made the do/don't editor feel like theatre.
+// All six fields now flow through; the LLM gets the same picture of the
+// project that the user thinks it has.
 function formatProjectBlock(project) {
   if (!project || !project.pitch) return "";
   const lines = ["PROJECT (what you built, mention naturally in the reply):"];
   if (project.name) lines.push(`Name: ${project.name}`);
   lines.push(`Pitch: ${String(project.pitch).slice(0, 400)}`);
   if (project.url) lines.push(`URL: ${project.url}`);
+  if (project.audience) lines.push(`Audience: ${String(project.audience).slice(0, 200)}`);
+  const doList = Array.isArray(project.doList)
+    ? project.doList.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 6)
+    : [];
+  const dontList = Array.isArray(project.dontList)
+    ? project.dontList.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 6)
+    : [];
+  if (doList.length) {
+    lines.push("Always do:");
+    doList.forEach((d) => lines.push(`- ${d}`));
+  }
+  if (dontList.length) {
+    lines.push("Never do:");
+    dontList.forEach((d) => lines.push(`- ${d}`));
+  }
   return lines.join("\n");
 }
 

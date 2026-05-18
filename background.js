@@ -689,9 +689,7 @@ async function injectPasteScript(tabId) {
   const store = chrome.storage.session || chrome.storage.local;
   const got = await store.get(PENDING_PASTE_KEY);
   const pending = got[PENDING_PASTE_KEY];
-  console.log("[karmafarm] submit page detected, pending:", pending);
   if (!pending || !pending.ts || Date.now() - pending.ts > PENDING_TTL_MS) {
-    console.log("[karmafarm] no fresh pending paste — skipping");
     return;
   }
 
@@ -723,13 +721,8 @@ async function injectPasteScript(tabId) {
  * that handles `text/plain` clipboard data — this is what Reddit's
  * editor honors. Fallback to execCommand('insertText') only if the
  * paste event isn't accepted.
- *
- * Logs to console at every step so the user can copy any diagnostic
- * output back to me if it still doesn't fire.
  */
 function pasteIntoSubmitForm(pending) {
-  console.log("[karmafarm] paste-script entered", { hasTitle: !!pending.title, hasBody: !!pending.body });
-
   /** Find ALL matches across light DOM + every open shadow root. */
   function deepQuery(selector) {
     const out = [];
@@ -757,7 +750,6 @@ function pasteIntoSubmitForm(pending) {
     if (setter) setter.call(el, text); else el.value = text;
     el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-    console.log("[karmafarm] title filled");
     return true;
   }
 
@@ -811,7 +803,6 @@ function pasteIntoSubmitForm(pending) {
         cancelable: true
       });
       el.dispatchEvent(pasteEvent);
-      console.log("[karmafarm] body paste-event dispatched (with html)");
       return true; // trust Lexical to settle on its own; don't fall back.
     } catch (e) {
       console.warn("[karmafarm] paste-event failed, using execCommand:", e);
@@ -820,7 +811,6 @@ function pasteIntoSubmitForm(pending) {
     // Only reach here when the paste event itself threw (rare). execCommand
     // doesn't preserve paragraph breaks but at least gets text in.
     document.execCommand("insertText", false, text);
-    console.log("[karmafarm] body filled via execCommand fallback");
     return true;
   }
 
@@ -838,7 +828,6 @@ function pasteIntoSubmitForm(pending) {
     }
     if ((titleDone && bodyDone) || tries >= max) {
       clearInterval(interval);
-      console.log("[karmafarm] paste finished", { tries, titleDone, bodyDone });
     }
   }, 100);
 }

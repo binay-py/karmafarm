@@ -4,8 +4,10 @@
 // llmCall entry point. No dependency on the memory module — callers
 // that need task-specific preferences pass them in via opts.
 
-export const DEFAULT_MODEL = "llama-3.3-70b-versatile";
-export const DEFAULT_API_URL = "https://api.groq.com/openai/v1/chat/completions";
+// Internal fallback used by callOpenAILike when a caller doesn't pass a
+// url (only `custom` provider can leave url empty in practice). Not
+// exported — no external caller needs the bare default.
+const DEFAULT_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 
 // Adding a new provider is one entry here — no callsite changes.
 export const PROVIDERS = {

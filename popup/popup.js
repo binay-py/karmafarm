@@ -27,7 +27,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   //
   // KarmaFarm is paid-only — no free trial. Block ALL feature wiring
   // until we've confirmed the user is signed in AND has paid via
-  // /api/extension/validate. Background routes the AUTH_CHECK message
+  // /api/v2/me/entitlements. Background routes the AUTH_CHECK message
   // through WebmatricesAuth.checkAuth() (cookie-based session,
   // zero-cache, live every popup open).
   //

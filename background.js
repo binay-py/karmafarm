@@ -210,7 +210,7 @@ const handlePersonasQuickGenerateWithLifecycle = withLifecycle(handlePersonasQui
 // and { type: "OPEN_LOGIN" } / { type: "OPEN_CHECKOUT" } to open the
 // respective webmatrices.com pages. Cookie-based session; the actual
 // state lives on the server. No local caching — every popup open
-// hits /api/extension/validate live (zero-cache by design).
+// hits /api/v2/me/entitlements live (zero-cache by design).
 const handleAuthCheck     = () => wmAuth.checkAuth();
 function handleOpenLogin()    { wmAuth.openLoginPage();    return { ok: true }; }
 function handleOpenCheckout() { wmAuth.openCheckoutPage(); return { ok: true }; }

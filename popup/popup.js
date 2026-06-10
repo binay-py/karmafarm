@@ -61,15 +61,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     wmAuthState = { authenticated: false, reason: "network_error" };
   }
 
-  // Three states the popup cares about:
-  //   1. Not signed in            → wmLockedView (sign-in CTA)
-  //   2. Signed in, not paid      → wmPaywallView (unlock CTA, no sign-in)
-  //   3. Signed in + paid         → wmMainView (the real UI)
-  // karmafarm's own modules/wm-auth.js sets authenticated:true on every
-  // 2xx response (signed in, with or without entitlement) and false on
-  // 401 — so `authenticated` already disambiguates (1) from (2)/(3) the
-  // way the shared core's signedIn does for the other extensions.
+  // Four states the popup cares about:
+  //   1. Not signed in, no anon access  → wmLockedView (sign-in CTA)
+  //   2. Anonymous with anon quota left → wmMainView (real UI, anon mode)
+  //   3. Signed in, not paid            → wmPaywallView (unlock CTA, no sign-in)
+  //   4. Signed in + paid               → wmMainView (real UI, full access)
+  // karmafarm is paid-only today so (2) is effectively a no-op, but the
+  // branching is here so flipping anon access on later is admin-only.
   const isAuthed = !!wmAuthState?.authenticated;
+  const isAnon = wmAuthState?.isAnon === true;
   const isPaid = !!wmAuthState?.usage?.isPaid;
 
   if (!isAuthed) {
@@ -77,7 +77,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (wmMainView)   wmMainView.hidden = true;
     return;  // Abort: don't wire any feature handlers.
   }
-  if (!isPaid) {
+  // Anonymous-with-quota: skip the paywall — let them use the extension.
+  if (!isAnon && !isPaid) {
     if (wmPaywallView) wmPaywallView.hidden = false;
     if (wmMainView)    wmMainView.hidden = true;
     return;

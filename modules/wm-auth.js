@@ -61,9 +61,42 @@ export class WebmatricesAuth {
       }
       const data = await response.json();
       const entitlements = Array.isArray(data?.entitlements) ? data.entitlements : [];
+      const signedIn = data?.signed_in === true;
+
+      // Anonymous tier — server returns a synthetic anon entitlement when
+      // the global kill switch is on AND AppPricing(karmafarm, free) has
+      // anon_quota_daily configured. Today karmafarm is paid-only (no
+      // anon allowed) so this branch is effectively a no-op, but wiring
+      // it now means flipping anon on later is a one-click admin change.
+      const anonEnt = entitlements.find((e) => e?.tier === "anon");
+      if (anonEnt && !signedIn) {
+        const remaining = typeof anonEnt.remaining === "number"
+          ? anonEnt.remaining
+          : Math.max(0, (anonEnt.quota_limit ?? 0) - (anonEnt.usage_count ?? 0));
+        if (remaining <= 0) {
+          return {
+            authenticated: false,
+            signedIn: false,
+            isAnon: true,
+            reason: "anon_quota_exhausted",
+            usage: { isPaid: false, limit: anonEnt.quota_limit ?? null, savedToday: anonEnt.usage_count ?? 0 },
+            entitlements,
+          };
+        }
+        return {
+          authenticated: true,
+          signedIn: false,
+          isAnon: true,
+          usage: { isPaid: false, limit: anonEnt.quota_limit ?? null, savedToday: anonEnt.usage_count ?? 0 },
+          entitlements,
+        };
+      }
+
       const isPaid = entitlements.some((e) => e?.tier === "premium");
       return {
         authenticated: true,
+        signedIn,
+        isAnon: false,
         usage: { isPaid },
         entitlements,
       };

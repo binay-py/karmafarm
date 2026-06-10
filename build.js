@@ -3,6 +3,8 @@
 //
 //   node build.js              → prod build, zipped to ~/Downloads
 //   node build.js --dev        → dev build (BASE_URL → localhost:5173)
+//   node build.js --lvh        → dev build against https://webmatrices.lvh.me
+//                                (outputs to dist-dev/, name suffixed " (DEV)")
 //   node build.js --prod       → explicit prod
 //   node build.js --no-zip     → skip the zip step (load-unpacked-friendly)
 //   node build.js --strip-key  → drop manifest.key for Chrome Web Store upload
@@ -27,7 +29,8 @@ const path = require("path");
 // ---- Args -----------------------------------------------------------------
 
 const args = process.argv.slice(2);
-const isDev = args.includes("--dev");
+const isLvh = args.includes("--lvh");
+const isDev = args.includes("--dev") || isLvh;
 const isProd = args.includes("--prod") || !isDev;
 const skipZip = args.includes("--no-zip");
 const stripKey = args.includes("--strip-key");
@@ -35,22 +38,28 @@ const stripKey = args.includes("--strip-key");
 // ---- Config ---------------------------------------------------------------
 
 const CONFIG_PATH = path.resolve(__dirname, "webmatrices.config.json");
-const DIST_DIR    = path.resolve(__dirname, "dist");
+// lvh-mode emits a separate dist-dev/ so the prod dist/ stays untouched and
+// the user can keep both load-unpacked at once.
+const DIST_DIR    = path.resolve(__dirname, isLvh ? "dist-dev" : "dist");
 const OUTPUT_DIR  = path.resolve(require("os").homedir(), "Downloads");
 
 const ENV_CONFIG = {
   dev:  "http://localhost:5173",
+  lvh:  "https://webmatrices.lvh.me",
   prod: "https://webmatrices.com",
 };
-const BASE_URL = isDev ? ENV_CONFIG.dev : ENV_CONFIG.prod;
+const BASE_URL = isLvh ? ENV_CONFIG.lvh : (isDev ? ENV_CONFIG.dev : ENV_CONFIG.prod);
 
 const config = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
-const ZIP_NAME = stripKey ? `${config.toolSlug}-store.zip` : `${config.toolSlug}.zip`;
+const ZIP_NAME = stripKey
+  ? `${config.toolSlug}-store.zip`
+  : (isLvh ? `${config.toolSlug}-dev.zip` : `${config.toolSlug}.zip`);
 
-console.log(`Environment:  ${isDev ? "DEVELOPMENT" : "PRODUCTION"}`);
+console.log(`Environment:  ${isLvh ? "DEVELOPMENT (lvh)" : (isDev ? "DEVELOPMENT" : "PRODUCTION")}`);
 console.log(`Base URL:     ${BASE_URL}`);
 console.log(`Tool:         ${config.displayName} (${config.toolSlug})`);
 console.log(`Strip key:    ${stripKey}`);
+console.log(`Output dir:   ${DIST_DIR}`);
 console.log("");
 
 // ---- Source tree ----------------------------------------------------------
@@ -117,8 +126,8 @@ async function build() {
   }
 
   // Dev override: swap modules/wm-env.js BASE_URL so the extension hits
-  // localhost:5173 during local webmatrices.com dev. Production builds
-  // keep the file as-shipped.
+  // localhost:5173 (or webmatrices.lvh.me in --lvh mode) during local
+  // webmatrices.com dev. Production builds keep the file as-shipped.
   if (isDev) {
     const envPath = path.join(DIST_DIR, "modules", "wm-env.js");
     if (fs.existsSync(envPath)) {
@@ -151,9 +160,49 @@ async function build() {
         }
       }
     }
+  } else if (isLvh) {
+    // Dev build (lvh): swap the webmatrices.com host_permission for the lvh
+    // tunnel and append " (DEV)" to the manifest name so the user can tell
+    // the sideloaded build apart from a prod install in chrome://extensions.
+    // Version is NOT bumped — this build never goes to the Store.
+    if (Array.isArray(rawManifest.host_permissions)) {
+      rawManifest.host_permissions = rawManifest.host_permissions.map((h) =>
+        h === "https://webmatrices.com/*" ? "https://webmatrices.lvh.me/*" : h
+      );
+      if (!rawManifest.host_permissions.includes("https://webmatrices.lvh.me/*")) {
+        rawManifest.host_permissions.push("https://webmatrices.lvh.me/*");
+      }
+      console.log("  · host_permissions → https://webmatrices.lvh.me/* (lvh)");
+    }
+    // content_scripts / externally_connectable are not used by KarmaFarm
+    // today; rewrite them defensively in case future versions add them.
+    if (Array.isArray(rawManifest.content_scripts)) {
+      for (const cs of rawManifest.content_scripts) {
+        if (Array.isArray(cs.matches)) {
+          cs.matches = cs.matches.map((m) =>
+            m === "https://webmatrices.com/*" ? "https://webmatrices.lvh.me/*" : m
+          );
+        }
+      }
+    }
+    if (rawManifest.externally_connectable && Array.isArray(rawManifest.externally_connectable.matches)) {
+      rawManifest.externally_connectable.matches = rawManifest.externally_connectable.matches.map((m) =>
+        m === "https://webmatrices.com/*" ? "https://webmatrices.lvh.me/*" : m
+      );
+    }
+    if (typeof rawManifest.homepage_url === "string") {
+      rawManifest.homepage_url = rawManifest.homepage_url.replace(
+        /^https?:\/\/(www\.)?webmatrices\.com/,
+        "https://webmatrices.lvh.me"
+      );
+    }
+    if (typeof rawManifest.name === "string" && !rawManifest.name.includes("(DEV)")) {
+      rawManifest.name = `${rawManifest.name} (DEV)`;
+      console.log(`  · manifest.name → "${rawManifest.name}"`);
+    }
   } else {
-    // Dev build: ensure localhost:5173 is in host_permissions so fetch()
-    // against the dev webmatrices.com server works.
+    // Dev build (localhost:5173): ensure localhost:5173 is in host_permissions
+    // so fetch() against the dev webmatrices.com server works.
     if (Array.isArray(rawManifest.host_permissions)
         && !rawManifest.host_permissions.includes("http://localhost:5173/*")) {
       rawManifest.host_permissions.push("http://localhost:5173/*");

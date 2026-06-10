@@ -6,6 +6,8 @@
   "scripts": {
     "build:dev": "node build.js --dev",
     "build:dev:dir": "node build.js --dev --no-zip",
+    "build:dev:lvh": "node build.js --lvh --no-zip",
+    "build:dev:lvh:zip": "node build.js --lvh",
     "build:prod": "node build.js --prod",
     "build:prod:dir": "node build.js --prod --no-zip",
     "build:store": "node build.js --prod --strip-key"

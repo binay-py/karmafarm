@@ -43,7 +43,7 @@ export class WebmatricesAuth {
       const response = await fetch(url, {
         method: "GET",
         credentials: "include",
-        headers: WMEnv.fetchHeaders(),
+        headers: await WMEnv.fetchHeaders(),
       });
       if (response.status === 401) {
         return {

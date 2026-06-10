@@ -38,7 +38,7 @@ export class DownloadClient {
       const response = await fetch(`${this.baseUrl}/api/v2/usage`, {
         method: "POST",
         credentials: "include",
-        headers: WMEnv.fetchHeaders({ "Content-Type": "application/json" }),
+        headers: await WMEnv.fetchHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           app_slug: this.toolSlug,
           action: "tool.invoked",

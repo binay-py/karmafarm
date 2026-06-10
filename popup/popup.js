@@ -65,19 +65,19 @@ document.addEventListener("DOMContentLoaded", async () => {
   //   1. Not signed in            → wmLockedView (sign-in CTA)
   //   2. Signed in, not paid      → wmPaywallView (unlock CTA, no sign-in)
   //   3. Signed in + paid         → wmMainView (the real UI)
-  // wmAuthState.signedIn is the v2 server contract that disambiguates
-  // (1) from (2) — previously they both collapsed to !authenticated and
-  // the popup mistakenly told signed-in users to sign in again.
-  const isSignedIn = wmAuthState?.signedIn === true;
+  // karmafarm's own modules/wm-auth.js sets authenticated:true on every
+  // 2xx response (signed in, with or without entitlement) and false on
+  // 401 — so `authenticated` already disambiguates (1) from (2)/(3) the
+  // way the shared core's signedIn does for the other extensions.
   const isAuthed = !!wmAuthState?.authenticated;
   const isPaid = !!wmAuthState?.usage?.isPaid;
 
-  if (!isSignedIn) {
+  if (!isAuthed) {
     if (wmLockedView) wmLockedView.hidden = false;
     if (wmMainView)   wmMainView.hidden = true;
     return;  // Abort: don't wire any feature handlers.
   }
-  if (!isAuthed || !isPaid) {
+  if (!isPaid) {
     if (wmPaywallView) wmPaywallView.hidden = false;
     if (wmMainView)    wmMainView.hidden = true;
     return;

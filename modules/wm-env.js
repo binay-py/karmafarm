@@ -57,7 +57,10 @@ export const WMEnv = {
     history: url(TOOL_PATH + "/history"),
     dashboard: url(TOOL_PATH + "/history"),
     login: url("/login?next=" + TOOL_PATH),
-    checkout: url(TOOL_PATH),
+    // #unlock targets the PaywallGate card on /karmafarm so the browser
+    // scrolls the upgrade CTA into view instead of dropping the user
+    // at the top of the page.
+    checkout: url(TOOL_PATH + "#unlock"),
   },
 };
 

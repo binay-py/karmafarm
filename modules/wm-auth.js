@@ -92,7 +92,8 @@ export class WebmatricesAuth {
         };
       }
 
-      const isPaid = entitlements.some((e) => e?.tier === "premium");
+      // 'paid' is the only paid tier the server emits.
+      const isPaid = entitlements.some((e) => e?.tier === "paid");
       return {
         authenticated: true,
         signedIn,

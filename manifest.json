@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Karma Farm: Reddit Copilot",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Reddit copilot for founders & solo devs. Build karma, tone-matched comments, surface your brand. Use your AI key. Webmatrices Pro.",
   "homepage_url": "https://webmatrices.com/karmafarm",
   "permissions": ["storage", "activeTab", "scripting", "notifications"],

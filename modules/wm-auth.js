@@ -14,7 +14,7 @@
 //
 // Returned shape (preserved for popup.js + background.js consumers):
 //   { authenticated, usage: { isPaid }, entitlements?, reason? }
-//   isPaid = entitlements.some(e => e.tier === "premium")
+//   isPaid = entitlements.some(e => e.tier === "paid")
 // =============================================================================
 
 import { WMEnv } from "./wm-env.js";

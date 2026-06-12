@@ -47,7 +47,9 @@ export class DownloadClient {
             ...(payload || {}),
             extensionVersion: extensionVersion || null,
           },
-          tier: "premium",
+          // 'paid' is the only paid tier since the 2026-06-10 collapse —
+          // server 402s when the user lacks a paid entitlement.
+          tier: "paid",
         }),
       });
 

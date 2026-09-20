@@ -4,6 +4,10 @@ A Chrome extension that drafts Reddit comments and posts in **your** voice, usin
 
 Instead of prompting a model to "write casually," KarmaFarm learns voice by imitation: you give it three real upvoted comments, and it matches their sentence shape, slang, casing, and length. It reads the live thread you're looking at, studies the subreddit you're posting to, and drafts something that reads like a person wrote it.
 
+<p align="center">
+  <img src="docs/karmafarm-voice.gif" alt="Three of your own upvoted comments feed into the prompt alongside the live thread and the subreddit profile; three drafts come out matching your voice." width="100%">
+</p>
+
 > **Requires a paid Webmatrices account.** The extension hard-gates on your license at popup open — there is no free tier. See [Requirements](#requirements).
 
 ---

@@ -65,8 +65,8 @@ console.log("");
 // ---- Source tree ----------------------------------------------------------
 //
 // KarmaFarm is a flat layout: background.js + content.js at root, plus
-// modules/, popup/, and assets/. Everything else (docs/, mistakes/,
-// report/, .playwright-mcp/, node_modules/) is dev-only — skip.
+// modules/, popup/, and assets/. Everything else (docs/,
+// .playwright-mcp/, node_modules/) is dev-only — skip.
 
 const COPY_FILES = ["background.js", "content.js", "manifest.json"];
 const COPY_DIRS = ["modules", "popup", "assets"];

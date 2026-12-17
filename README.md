@@ -197,9 +197,7 @@ karmafarm/
 │   └── popup.css               Styles, CSS-variable theming
 │
 ├── assets/icons/               16 / 48 / 128 px icons
-├── docs/superpowers/specs/     Design specs
-├── report/                     Implementation notes
-└── mistakes/                   Post-mortems
+└── docs/superpowers/specs/     Design specs
 ```
 
 ---
